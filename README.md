@@ -6,7 +6,10 @@ an alarm/security sub-business): French deliverables, office artifacts,
 infrastructure reasoning, long-horizon agentic coding, long-context fidelity, and
 **appropriate use of real tools** (online search, Blender, Playwright).
 
-Project root: `~/bench/ipcbench`. Run everything from this box (10.0.0.134).
+Project root on the bench VM: `~/bench/ipcbench` (**bench.coullons.lan = 10.0.0.239**,
+Proxmox R720 VMID 178). Runs are triggered via the dashboard API at
+https://bench.coullons.lan:8047 (POST /api/run, /api/oneshot, /api/abort with a
+Bearer token) or `scripts/run_target.sh`; the desktop is now only a client.
 
 ## Layout
 

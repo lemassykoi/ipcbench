@@ -15,7 +15,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from engine import (TARGETS, find_target, get_key, call_with_retry, metric_row,
-                    calibrate, Sampler, OUTPUT_TOKENS, NO_THINK)
+                    Sampler, NO_THINK)
 from mcp_client import ToolBox
 
 SYSTEM = {
