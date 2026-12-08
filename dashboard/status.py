@@ -188,7 +188,10 @@ def _probe_playwright():
 
 
 def _suite_targets(s):
-    found = set(s.get("targets", []))
+    """Dashboard rows = targets WITH results on disk. Configured-but-empty
+    targets stay triggerable via /api/engines + /api/run but no longer render
+    as empty NO-DATA rows (2026-12-08 operator preference)."""
+    found = set()
     rd = s.get("results")
     if rd and os.path.isdir(rd):
         for name in os.listdir(rd):
