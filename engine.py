@@ -49,11 +49,16 @@ TARGETS = {
     # --- fleet dailies behind coreme-llm-proxy (2026-12-07/08).
     # Client key = bench identity (~/.config/opencode/keys/bench). /v1/models is an
     # open passthrough (200 keyless is correct); auth-test on /v1/chat/completions.
-    "pgx1-qwen4": dict(base="http://10.0.0.126:11474/v1", key_host=None,
+    "pgx1-qwen4-vllm": dict(base="http://10.0.0.126:11474/v1", key_host=None,
                        key_path=os.path.expanduser("~/.config/opencode/keys/bench"),
                        model="qwen4-35b-a3b-nvfp4",
                        extra={"chat_template_kwargs": {"reasoning_effort": "xhigh"}},
                        sample_host="10.0.0.126"),
+    "pgx2-qwen4-flare": dict(base="http://10.0.0.193:11474/v1", key_host=None,
+                       key_path=os.path.expanduser("~/.config/opencode/keys/bench"),
+                       model="Qwen4-35B-A3B",
+                       extra={"reasoning_effort": "xhigh"},  # top-level — flare accepts (not vLLM ctk)
+                       sample_host="10.0.0.193"),
     "3090-qwen4": dict(base="http://10.0.0.51:8014/v1", key_host=None,
                        key_path=os.path.expanduser("~/.config/opencode/keys/bench"),
                        model="qwen4-35b-a3b-ud-q4_k_xl",
@@ -72,7 +77,8 @@ LABEL = {
     "pair-qwen": "PAIR vLLM Qwen3.8-Flash-Next NVFP4",
     "pair-glm53": "PAIR vLLM GLM-5.3-Flash-FP4",
     "3090-v31-yarn524k": "3090 Strata Qwen3.8-Flash-Next yarn-524k",
-    "pgx1-qwen4": "PGX1 vLLM Qwen4-35B-A3B-NVFP4 (proxy :11474 — fleet daily)",
+    "pgx1-qwen4-vllm": "PGX1 vLLM Qwen4-35B-A3B-NVFP4 (proxy :11474 — fleet daily)",
+    "pgx2-qwen4-flare": "PGX2 flare v0.7.2 Qwen4-35B-A3B FLARE core (proxy :11474)",
     "3090-qwen4": "3090 Strata Qwen4-35B-A3B-UD-Q6_K_XL (proxy :8014)",
 }
 
