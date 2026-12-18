@@ -74,24 +74,26 @@ TARGETS = {
                        model="qwen4-35b-a3b-ud-q6_k_xl",
                        extra={"reasoning_effort": "xhigh"},
                        sample_host="10.0.0.51"),
-    # --- NemoChonk Nano trial (2026-12-18): Mistral 5 Nano 95B-A7B, NVFP4 repack,
-    # sojufx DGX-Spark recipe (Mistral vLLM fork + SM121 patches) on PGX2 :11500.
-    # Keyless engine (bench key ignored). reasoning_effort is TOP-LEVEL and only
-    # low/high/max; chat_template_kwargs -> 400 (probed 2026-12-18); reasoning can't be off.
-    "pgx2-nemochonk-nvfp4": dict(base="http://10.0.0.193:11500/v1", key_host=None,
+    # --- NemoChonk Nano trial (2026-12-18): Mistral 5 Nano 95B-A7B. Engine since
+    # 2026-12-18: Basalt v0.9.0 MXFP4 official pack, loopback :11500 behind the PGX2
+    # proxy :11474 (lane-ops port rule; bench identity key enforced at the proxy).
+    # Model id LENIENT (any id -> 200 + canonical echo "nemochonk"). reasoning_effort
+    # top-level: native low/high/max + aliases none->low, medium->high, xhigh->max.
+    # (Fork era: vLLM-fork NVFP4 container on LAN :11500 - parked, restart=no, warm.)
+    "pgx2-nemochonk-nvfp4": dict(base="http://10.0.0.193:11474/v1", key_host=None,
                    key_path=os.path.expanduser("~/.config/opencode/keys/bench"),
                    model="nemochonk",
-                   extra={"reasoning_effort": "max"},  # top-level - the fork rejects ctk (400)
+                   extra={"reasoning_effort": "max"},  # top-level - Basalt native effort (aliases ok)
                    sample_host="10.0.0.193"),
     # Same lane as pgx2-nemochonk-nvfp4; separate column for a realistic 64K output budget
     # (operator opencode clients). Task-default 8192 starves verbose reasoning at effort=max:
     # probes 2026-12-18 showed pfsense-rule-triage completes correctly at 65536 (finish=stop,
     # ~15K reasoning tok, all elements) but hits the cap with 0 content at 8192. Run:
     #   BENCH_MAX_TOKENS=65536 bash scripts/run_target.sh pgx2-nemochonk-64k
-    "pgx2-nemochonk-64k": dict(base="http://10.0.0.193:11500/v1", key_host=None,
+    "pgx2-nemochonk-64k": dict(base="http://10.0.0.193:11474/v1", key_host=None,
                    key_path=os.path.expanduser("~/.config/opencode/keys/bench"),
                    model="nemochonk",
-                   extra={"reasoning_effort": "max"},  # top-level - the fork rejects ctk (400)
+                   extra={"reasoning_effort": "max"},  # top-level - Basalt native effort (aliases ok)
                    sample_host="10.0.0.193"),
 }
 
@@ -111,8 +113,8 @@ LABEL = {
     "pgx2-qwen4-flare": "PGX2 flare v0.7.2 Qwen4-35B-A3B FLARE core (proxy :11474)",
     "pgx2-qwen4-flare-frozen": "PGX2 flare FROZEN v0.7.2+#736 Qwen4-35B-A3B FLARE core (proxy :11474)",
     "3090-qwen4-strata": "3090 Strata Qwen4-35B-A3B-UD-Q6_K_XL (proxy :8014)",
-    "pgx2-nemochonk-nvfp4": "PGX2 Nemochonk Nano 95B-A7B NVFP4 (Mistral vLLM fork + SM121 patches, :11500 - trial)",
-    "pgx2-nemochonk-64k": "PGX2 Nemochonk Nano 95B-A7B NVFP4 - 64K output budget (BENCH_MAX_TOKENS) - trial",
+    "pgx2-nemochonk-nvfp4": "PGX2 Nemochonk Nano 95B-A7B Basalt v0.9.0 MXFP4 (proxy :11474 - trial; was vLLM-fork NVFP4)",
+    "pgx2-nemochonk-64k": "PGX2 Nemochonk Nano 95B-A7B Basalt v0.9.0 MXFP4 - 64K output budget (BENCH_MAX_TOKENS) - trial",
 }
 
 NO_THINK = {"chat_template_kwargs": {"reasoning_effort": "no_think"},
