@@ -74,6 +74,15 @@ TARGETS = {
                        model="qwen4-35b-a3b-ud-q6_k_xl",
                        extra={"reasoning_effort": "xhigh"},
                        sample_host="10.0.0.51"),
+    # --- NemoChonk Nano trial (2026-12-18): Mistral 5 Nano 95B-A7B, NVFP4 repack,
+    # sojufx DGX-Spark recipe (Mistral vLLM fork + SM121 patches) on PGX2 :8023.
+    # Keyless engine (bench key ignored). reasoning_effort is TOP-LEVEL and only
+    # low/high/max; chat_template_kwargs -> 400 (probed 2026-12-18); reasoning can't be off.
+    "pgx2-nemochonk-nvfp4": dict(base="http://10.0.0.193:8023/v1", key_host=None,
+                   key_path=os.path.expanduser("~/.config/opencode/keys/bench"),
+                   model="nemochonk",
+                   extra={"reasoning_effort": "max"},  # top-level - the fork rejects ctk (400)
+                   sample_host="10.0.0.193"),
 }
 
 LABEL = {
@@ -92,6 +101,7 @@ LABEL = {
     "pgx2-qwen4-flare": "PGX2 flare v0.7.2 Qwen4-35B-A3B FLARE core (proxy :11474)",
     "pgx2-qwen4-flare-frozen": "PGX2 flare FROZEN v0.7.2+#736 Qwen4-35B-A3B FLARE core (proxy :11474)",
     "3090-qwen4-strata": "3090 Strata Qwen4-35B-A3B-UD-Q6_K_XL (proxy :8014)",
+    "pgx2-nemochonk-nvfp4": "PGX2 Nemochonk Nano 95B-A7B NVFP4 (Mistral vLLM fork + SM121 patches, :8023 - trial)",
 }
 
 NO_THINK = {"chat_template_kwargs": {"reasoning_effort": "no_think"},
