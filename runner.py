@@ -47,6 +47,9 @@ def load_tasks(only=None):
         if only and cfg["id"] not in only:
             continue
         cfg["dir"] = td
+        _mt = os.environ.get("BENCH_MAX_TOKENS")
+        if _mt:
+            cfg["max_tokens"] = int(_mt)  # opt-in override (e.g. 65536 = real client output budget)
         out.append(cfg)
     return out
 

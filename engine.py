@@ -83,6 +83,16 @@ TARGETS = {
                    model="nemochonk",
                    extra={"reasoning_effort": "max"},  # top-level - the fork rejects ctk (400)
                    sample_host="10.0.0.193"),
+    # Same lane as pgx2-nemochonk-nvfp4; separate column for a realistic 64K output budget
+    # (operator opencode clients). Task-default 8192 starves verbose reasoning at effort=max:
+    # probes 2026-12-18 showed pfsense-rule-triage completes correctly at 65536 (finish=stop,
+    # ~15K reasoning tok, all elements) but hits the cap with 0 content at 8192. Run:
+    #   BENCH_MAX_TOKENS=65536 bash scripts/run_target.sh pgx2-nemochonk-64k
+    "pgx2-nemochonk-64k": dict(base="http://10.0.0.193:8023/v1", key_host=None,
+                   key_path=os.path.expanduser("~/.config/opencode/keys/bench"),
+                   model="nemochonk",
+                   extra={"reasoning_effort": "max"},  # top-level - the fork rejects ctk (400)
+                   sample_host="10.0.0.193"),
 }
 
 LABEL = {
@@ -102,6 +112,7 @@ LABEL = {
     "pgx2-qwen4-flare-frozen": "PGX2 flare FROZEN v0.7.2+#736 Qwen4-35B-A3B FLARE core (proxy :11474)",
     "3090-qwen4-strata": "3090 Strata Qwen4-35B-A3B-UD-Q6_K_XL (proxy :8014)",
     "pgx2-nemochonk-nvfp4": "PGX2 Nemochonk Nano 95B-A7B NVFP4 (Mistral vLLM fork + SM121 patches, :8023 - trial)",
+    "pgx2-nemochonk-64k": "PGX2 Nemochonk Nano 95B-A7B NVFP4 - 64K output budget (BENCH_MAX_TOKENS) - trial",
 }
 
 NO_THINK = {"chat_template_kwargs": {"reasoning_effort": "no_think"},
