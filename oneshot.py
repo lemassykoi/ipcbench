@@ -31,6 +31,50 @@ EFFORT = {
     "custom": {},
 }
 
+SLUG_MAX_LEN = 128
+SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def validate_slug(slug):
+    """Return True iff slug is a safe results-dir name.
+
+    Accepts 1..128 ASCII chars starting with an alphanumeric, followed by
+    alphanumerics/dot/underscore/hyphen, and never containing ``..``.
+    Rejects non-strings, path separators, whitespace, control chars, and
+    leading dots/dashes/underscores.
+    """
+    if not isinstance(slug, str):
+        return False
+    if not slug or len(slug) > SLUG_MAX_LEN:
+        return False
+    if ".." in slug:
+        return False
+    return SLUG_RE.fullmatch(slug) is not None
+
+
+def _safe_result_paths(base, slug):
+    """Return (adhoc_dir, spec_path, result_dir) confined under base/results.
+
+    Raises ValueError if slug is invalid or any resolved path escapes the
+    results root (e.g. via '..' or a symlink).
+    """
+    if not validate_slug(slug):
+        raise ValueError(f"invalid slug {slug!r}")
+    results_root = os.path.realpath(os.path.join(base, "results"))
+    adir = os.path.join(base, "results", ".adhoc")
+    spec_path = os.path.join(adir, slug + ".json")
+    result_dir = os.path.join(base, "results", slug)
+    for path in (spec_path, result_dir):
+        resolved = os.path.realpath(path)
+        try:
+            inside = (os.path.commonpath([results_root, resolved]) == results_root
+                      and resolved != results_root)
+        except ValueError:
+            inside = False
+        if not inside:
+            raise ValueError(f"slug path escapes results dir: {slug!r}")
+    return adir, spec_path, result_dir
+
 
 def make_slug(label):
     base = re.sub(r"[^a-z0-9]+", "-", (label or "").lower()).strip("-")[:40]
@@ -68,9 +112,14 @@ def main():
             sys.exit(f"--extra-json must be a JSON object: {e}")
         extra.update(obj)
 
-    slug = a.slug or make_slug(a.label)
-    if not re.match(r"^[\w.-]+$", slug):
-        sys.exit("invalid slug")
+    slug = a.slug if a.slug is not None else make_slug(a.label)
+    if not validate_slug(slug):
+        sys.exit(f"invalid slug {slug!r}: must be 1-{SLUG_MAX_LEN} chars matching "
+                 "[A-Za-z0-9][A-Za-z0-9._-]*, no '..'")
+    try:
+        _safe_result_paths(HERE, slug)
+    except ValueError as e:
+        sys.exit(f"invalid slug: {e}")
     lock_fd = None
     if not bench_lock.skip_if_inherited():
         try:
@@ -86,16 +135,18 @@ def main():
 
 
 def _run_locked(a, extra, slug):
-    adir = os.path.join(HERE, "results", ".adhoc")
+    try:
+        adir, spec_path, d = _safe_result_paths(HERE, slug)
+    except ValueError as e:
+        sys.exit(f"invalid slug: {e}")
     os.makedirs(adir, exist_ok=True)
     spec = {"base": a.endpoint, "model": a.model, "key_env": a.key_env,
             "extra": extra, "sample_host": a.sample_host,
             "label": f"{a.label} — {a.model} (one-shot {time.strftime('%F %T')})",
             "ts": time.strftime("%F %T")}
-    with open(os.path.join(adir, slug + ".json"), "w") as f:
+    with open(spec_path, "w") as f:
         json.dump(spec, f, indent=1)
 
-    d = os.path.join(HERE, "results", slug)
     os.makedirs(d, exist_ok=True)
     # A rerun of the same slug must never inherit a stale completion marker
     # from an earlier run; it is written again only if every step succeeds.
