@@ -190,6 +190,16 @@ class Sampler(threading.Thread):
         self.host = host
         self.stop_flag = threading.Event()
         self.samples = []
+        self._lock = threading.Lock()
+
+    def _record(self, sample):
+        with self._lock:
+            self.samples.append(sample)
+
+    def snapshot(self):
+        """Return a shallow copy of the recorded samples (thread-safe)."""
+        with self._lock:
+            return list(self.samples)
 
     def run(self):
         cmd = ("nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits 2>/dev/null | head -1; "
@@ -207,7 +217,7 @@ class Sampler(threading.Thread):
                 if len(lines) > 1:
                     used, avail = lines[1].split()[:2]
                     s["ram_used_mib"], s["ram_avail_mib"] = int(used), int(avail)
-                self.samples.append(s)
+                self._record(s)
             except Exception:
                 pass
             self.stop_flag.wait(5)

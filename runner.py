@@ -804,6 +804,19 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
     return answer, rec, trace, ctx
 
 
+def dump_resources(outdir, smp):
+    """Atomically write a thread-safe snapshot of sampler samples to resources.json."""
+    if not smp:
+        return
+    samples = smp.snapshot()
+    os.makedirs(outdir, exist_ok=True)
+    path = os.path.join(outdir, "resources.json")
+    tmp = path + f".tmp.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(samples, f)
+    os.replace(tmp, path)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", required=True,
@@ -862,8 +875,7 @@ def _main_locked(a, t):
         smp.start()
 
     def dump_res():
-        if smp:
-            json.dump(smp.samples, open(os.path.join(outdir, "resources.json"), "w"))
+        dump_resources(outdir, smp)
 
     status([], "START")
     done = []
@@ -925,6 +937,7 @@ def _main_locked(a, t):
                   f"{rec.get('decode_tps')} tok/s {rec.get('turns')} turns", flush=True)
     if smp:
         smp.stop_flag.set()
+        smp.join(timeout=15)
         dump_res()
     status(done, "ALL DONE")
     print(f"[runner:{a.target}] finished {len(done)} runs")
