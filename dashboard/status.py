@@ -193,14 +193,27 @@ def _rows(d):
     return out
 
 
+def _row_output_tps(r):
+    """Display throughput for a metric row: output_tps if present, else decode_tps."""
+    if not isinstance(r, dict):
+        return None
+    v = r.get("output_tps")
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    v = r.get("decode_tps")
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    return None
+
+
 def _ipc_tasks(d, grades, rows):
     out = {}
     for name, g in (grades or {}).get("tests", {}).items():
         rr = [r for r in rows if r.get("task") == name and not r.get("error")]
         out[name] = {"verdict": g.get("verdict"),
                      "runs": len(g.get("runs", [])),
-                     "decode_tps": next((r.get("decode_tps") for r in reversed(rr)
-                                         if r.get("decode_tps")), None),
+                     "decode_tps": next((v for v in (_row_output_tps(r) for r in reversed(rr))
+                                         if v), None),
                      "turns": next((r.get("turns") for r in reversed(rr)), None),
                      "tools": next((r.get("tool_calls") for r in reversed(rr)), None),
                      "issues": [x for r in g.get("runs", []) for x in r.get("issues", [])][:3]}
@@ -235,7 +248,7 @@ def target_state(suite, target):
                      "decode_tps": r.get("decode_tps"), "ctok": r.get("completion_tokens"),
                      "error": (r.get("error") or "")[:80] or None, "ts": r.get("ts")}
                     for r in rows[-10:]]
-    tps = [r["decode_tps"] for r in rows if r.get("decode_tps")]
+    tps = [v for v in (_row_output_tps(r) for r in rows) if v]
     st["last_tps"] = tps[-1] if tps else None
     grades = _json_safe(os.path.join(d, "GRADES.json"))
     if grades:

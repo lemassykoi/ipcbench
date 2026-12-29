@@ -17,7 +17,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from engine import (TARGETS, HISTORY_TARGETS, find_target, get_key, call_with_retry,
-                    metric_row, Sampler, NO_THINK, _is_retryable_error)
+                    metric_row, decode_tps_from_calls, Sampler, NO_THINK,
+                    _is_retryable_error)
 from mcp_client import ToolBox
 import bench_lock
 
@@ -424,6 +425,16 @@ def dispatch(toolbox, cfg, calls, name, args, turn=None):
     return parts, rec
 
 
+def apply_throughput(rec, call_results):
+    """Set decode_tps (pure aggregate across model calls) and output_tps
+    (end-to-end tokens / wall time, including tool/MCP time)."""
+    rec["decode_tps"] = decode_tps_from_calls(call_results)
+    ct = rec.get("completion_tokens") or 0
+    if ct > 1:
+        rec["output_tps"] = round(ct / max(rec["total_s"] - 0.2, 0.2), 2)
+    return rec
+
+
 def run_single(t, key, cfg, prompt, outdir, name, extra):
     t0 = time.time()
     msgs = [{"role": "system", "content": SYSTEM["single"]},
@@ -471,7 +482,7 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
         turns = [prompt]
     toolbox = ToolBox(cfg.get("tools", []), ws, images=cfg.get("images", False))
     toolbox.start()
-    rounds, calls, answers, usage = [], [], [], []
+    rounds, calls, answers, usage, call_results = [], [], [], [], []
     msgs = [{"role": "system", "content": SYSTEM["scenario"]},
             {"role": "user", "content": turns[0]}]
     final_result = None
@@ -492,6 +503,7 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
                                    "content": "", "reasoning_chars": 0, "tools": [],
                                    "dt_s": None, "error": str(e)[:300]})
                     raise
+                call_results.append(m)
                 if m.get("images_stripped"):
                     images_stripped = True
                 final_result = m
@@ -535,9 +547,7 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
         rec["user_turns"] = len(answers)
         rec["images_stripped"] = images_stripped
         rec["total_s"] = round(time.time() - t0, 2)
-        ct = rec["completion_tokens"] or 0
-        if ct > 1:
-            rec["decode_tps"] = round(ct / max(rec["total_s"] - 0.2, 0.2), 2)
+        apply_throughput(rec, call_results)
         rec["error"] = err_msg
         rec["verdict"] = "error"
         rec["degenerate"] = True
@@ -554,9 +564,7 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
     rec["user_turns"] = len(answers)
     rec["images_stripped"] = images_stripped
     rec["total_s"] = round(time.time() - t0, 2)
-    ct = rec["completion_tokens"] or 0
-    if ct > 1:
-        rec["decode_tps"] = round(ct / max(rec["total_s"] - 0.2, 0.2), 2)
+    apply_throughput(rec, call_results)
     ctx = make_ctx(outdir, cfg, answer, rounds, calls, ws, answers)
     if cfg.get("_verify_now"):
         try:
@@ -605,7 +613,7 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
     toolbox = open_toolbox(cfg.get("tools", []), ws, cfg.get("images", False),
                            f"{t.get('_name')}/{cfg['id']}")
     checks = load_checks(cfg)
-    rounds, calls, usage = [], [], []
+    rounds, calls, usage, call_results = [], [], [], []
     msgs = [{"role": "system", "content": SYSTEM["agent"]},
             {"role": "user", "content": prompt + f"\n\nTon workspace est {ws}."}]
     final_result = None
@@ -646,6 +654,7 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
                                "tools": [], "results": [], "dt_s": None,
                                "error": str(e)[:300]})
                 raise
+            call_results.append(m)
             if m.get("images_stripped"):
                 images_stripped = True
             final_result = m
@@ -709,6 +718,7 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
                                "tools": [], "results": [], "final_nudge": True,
                                "dt_s": None, "error": str(e)[:300]})
                 raise
+            call_results.append(m2)
             if m2.get("images_stripped"):
                 images_stripped = True
             answer = (m2.get("content") or "").strip()
@@ -762,9 +772,7 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
         rec["final_nudge"] = any(r.get("final_nudge") for r in rounds)
         rec["images_stripped"] = images_stripped
         rec["total_s"] = round(time.time() - t0, 2)
-        ct = rec["completion_tokens"] or 0
-        if ct > 1:
-            rec["decode_tps"] = round(ct / max(rec["total_s"] - 0.2, 0.2), 2)
+        apply_throughput(rec, call_results)
         rec["preview_grade"] = final_grade
         rec["error"] = err_msg
         rec["verdict"] = "error"
@@ -787,9 +795,7 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
     rec["final_nudge"] = any(r.get("final_nudge") for r in rounds)
     rec["images_stripped"] = images_stripped
     rec["total_s"] = round(time.time() - t0, 2)
-    ct = rec["completion_tokens"] or 0
-    if ct > 1:
-        rec["decode_tps"] = round(ct / max(rec["total_s"] - 0.2, 0.2), 2)
+    apply_throughput(rec, call_results)
     rec["preview_grade"] = final_grade
     trace = {"target": t.get("_name"), "test": cfg["id"], "mode": "agent",
              "rounds": rounds, "tool_calls": calls, "answers": [answer],

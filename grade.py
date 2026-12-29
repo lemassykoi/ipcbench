@@ -97,7 +97,9 @@ def main():
                          "checks": g.get("checks", {}), "re": bool(rec.get("re")),
                          "re_mode": rec.get("re_mode"),
                          "degenerate": bool(rec.get("degenerate")),
-                         "decode_tps": rec.get("decode_tps"), "turns": rec.get("turns"),
+                         "decode_tps": rec.get("decode_tps"),
+                         "output_tps": rec.get("output_tps"),
+                         "turns": rec.get("turns"),
                          "tool_calls": rec.get("tool_calls")})
         if not runs:
             continue

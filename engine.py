@@ -354,6 +354,35 @@ def call_with_retry(base, key, model, messages, max_tokens, tools=None, extra=No
     raise RuntimeError(f"request failed after {retries + 1} attempts: {last}")
 
 
+def decode_tps_from_calls(results):
+    """Aggregate pure decode rate across model call result dicts.
+
+    For each result with usage.completion_tokens > 1, truthy ttft and
+    total > ttft: sum (ct - 1) and (total - ttft). Return round(tok/dur, 2)
+    if dur > 0 else None.
+    """
+    tok = 0
+    dur = 0.0
+    for r in results or []:
+        if not isinstance(r, dict):
+            continue
+        usage = r.get("usage") or {}
+        if not isinstance(usage, dict):
+            continue
+        ct = usage.get("completion_tokens")
+        ttft = r.get("ttft")
+        total = r.get("total")
+        if not isinstance(ct, (int, float)) or isinstance(ct, bool) or ct <= 1:
+            continue
+        if not ttft or not isinstance(total, (int, float)) or total <= ttft:
+            continue
+        tok += ct - 1
+        dur += total - ttft
+    if dur > 0 and tok > 0:
+        return round(tok / dur, 2)
+    return None
+
+
 def metric_row(test, kind, result):
     usage = result.get("usage") or {}
     timings = result.get("timings") or {}
@@ -369,6 +398,8 @@ def metric_row(test, kind, result):
     cn = rec["completion_tokens"] or 0
     if ttft and total > ttft and cn > 1:
         rec["decode_tps"] = round((cn - 1) / (total - ttft), 2)
+    if cn:
+        rec["output_tps"] = round(cn / max(total or 0.0, 0.001), 2)
     pn = rec["prompt_tokens"] or 0
     if pn:
         if timings.get("prompt_ms"):

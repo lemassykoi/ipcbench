@@ -24,6 +24,23 @@ def med(vals):
     return round(statistics.median(vals), 1) if vals else None
 
 
+def output_tps_of(row):
+    """Display throughput: output_tps when present, else legacy decode_tps.
+
+    Legacy rows (before F17) stored end-to-end throughput in decode_tps for
+    scenario/agent and ~= output for single, so decode_tps is the best fallback.
+    """
+    if not isinstance(row, dict):
+        return None
+    v = row.get("output_tps")
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    v = row.get("decode_tps")
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    return None
+
+
 def results_path(*parts):
     return os.path.join(HERE, "results", *parts)
 
@@ -221,7 +238,7 @@ def main(argv=None):
                 g = grades["tests"].get(tid) if grades else None
                 c = verdict(g)
                 runs = g["runs"] if g else []
-                tps = med([r["decode_tps"] for r in runs])
+                tps = med([output_tps_of(r) for r in runs])
                 turns = med([r["turns"] for r in runs])
                 tools = med([r["tool_calls"] for r in runs])
                 bad = any(r.get("degenerate") for r in runs)
@@ -231,15 +248,17 @@ def main(argv=None):
             L.append(f"| `{tid}` | {cfg['category']} | " + " | ".join(cells) + " |")
     else:
         L.append("_No canonical targets with a valid `GRADES.json`._")
-    L += ["\nLegend: ✅ all runs pass · ⚠️ mixed · ❌ all runs fail · ⚠output = empty/malformed output seen · ↻no_think / ↻reasoning / ↻retry = reempty retry with different effort (no_think first, else base reasoning).",
+    L += ["\nLegend: ✅ all runs pass · ⚠️ mixed · ❌ all runs fail · ⚠output = empty/malformed output seen · ↻no_think / ↻reasoning / ↻retry = reempty retry with different effort (no_think first, else base reasoning) · t/s = output tokens/s (end-to-end, includes tool time for agent/scenario); decode_tps in metrics.jsonl is pure generation rate.",
           "\n## Summary\n"]
     if targets:
-        L += ["| Target | Pass | Partial | Fail | Runs | Median decode tok/s |",
+        L += ["| Target | Pass | Partial | Fail | Runs | Median output tok/s |",
               "|---|---|---|---|---|---|"]
         for t in targets:
             rows, grades = data[t]
             s = grades.get("summary", {}) if grades else {}
-            tps = med([r.get("decode_tps") for r in rows.values()])
+            graded_runs = [r for test in ((grades or {}).get("tests") or {}).values()
+                           for r in (test.get("runs") or [])]
+            tps = med([output_tps_of(r) for r in graded_runs])
             L.append(f"| {_cell(disp(t))} | {s.get('pass', 0)} | {s.get('partial', 0)} | "
                      f"{s.get('fail', 0)} | {len(rows)} | {tps or '—'} |")
     else:
@@ -269,6 +288,7 @@ def main(argv=None):
           "- The per-task matrix and summary include only configured targets with a valid `GRADES.json` (active lanes first, then historical baselines); ad-hoc experiments are listed separately.\n",
           "- Empty/short single-mode outputs are retried by `reempty.py` with a different effort: `no_think` first, falling back to the engine's normal reasoning; retried cells are marked ↻ (↻no_think / ↻reasoning / ↻retry) and retries count in the verdict.\n",
           "- Verdicts: ✅ all runs pass · ⚠️ mixed · ❌ all runs fail.\n",
+          "- Throughput: per-task t/s and the Summary's \"Median output tok/s\" are end-to-end output tokens/s (completion tokens / wall time; for agent/scenario this includes tool/MCP/Blender time). `decode_tps` in metrics.jsonl is the pure generation rate across model calls.\n",
           "- Objective graders only (`tasks/<id>/checks.py`), no LLM judge.\n"]
     digests = []
     for t in targets:

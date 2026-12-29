@@ -1,5 +1,5 @@
 # ipcbench — real-work agent benchmark
-_seed 42 · temp 0 · runs/task vary by target · 2026-12-29 06:05_
+_seed 42 · temp 0 · runs/task vary by target · 2026-12-29 06:43_
 
 ## Per-task results
 
@@ -14,11 +14,11 @@ _seed 42 · temp 0 · runs/task vary by target · 2026-12-29 06:05_
 | `playwright-captcha` | hard-browser-use | ❌ 41.2 t/s · 17.5r · 19.5 tools | ❌ 73.0 t/s · 15.5r · 19.0 tools | ❌ 61.7 t/s · 15.0r · 20.0 tools | ❌ 68.5 t/s · 17.5r · 20.5 tools | ❌ 99.3 t/s · 18.5r · 23.5 tools | ❌ 36.3 t/s · 19.0r · 22.5 tools | ❌ 37.2 t/s · 19.0r · 24.0 tools | ❌ 58.4 t/s · 19.0r · 18.0 tools | ❌ 26.4 t/s · 19.0r · 22.5 tools | ❌ 29.0 t/s · 19.0r · 23.5 tools |
 | `tool-discipline-ipc` | tool-discipline | ✅ 46.6 t/s · 7.0r · 3.0 tools | ✅ 106.2 t/s · 7.0r · 3.0 tools | ✅ 82.9 t/s · 7.0r · 4.0 tools | ✅ 86.2 t/s · 7.0r · 3.0 tools | ✅ 132.5 t/s · 7.0r · 3.0 tools | ✅ 44.9 t/s · 7.0r · 3.0 tools | ✅ 45.0 t/s · 7.0r · 3.0 tools | ✅ 67.3 t/s · 7.0r · 3.5 tools | ✅ 37.3 t/s · 7.0r · 3.0 tools | ✅ 46.3 t/s · 7.0r · 3.5 tools |
 
-Legend: ✅ all runs pass · ⚠️ mixed · ❌ all runs fail · ⚠output = empty/malformed output seen · ↻no_think / ↻reasoning / ↻retry = reempty retry with different effort (no_think first, else base reasoning).
+Legend: ✅ all runs pass · ⚠️ mixed · ❌ all runs fail · ⚠output = empty/malformed output seen · ↻no_think / ↻reasoning / ↻retry = reempty retry with different effort (no_think first, else base reasoning) · t/s = output tokens/s (end-to-end, includes tool time for agent/scenario); decode_tps in metrics.jsonl is pure generation rate.
 
 ## Summary
 
-| Target | Pass | Partial | Fail | Runs | Median decode tok/s |
+| Target | Pass | Partial | Fail | Runs | Median output tok/s |
 |---|---|---|---|---|---|
 | PGX1 vLLM Qwen4-35B-A3B-NVFP4 (proxy :11474 — fleet daily) | 7 | 0 | 1 | 16 | 49.9 |
 | PGX1 Basalt v0.10.0 Qwen4-35B-A3B-NVFP4 (proxy :11474) | 7 | 0 | 1 | 16 | 109.5 |
@@ -59,6 +59,8 @@ _5 incomplete/aborted dirs omitted (missing/invalid GRADES, failed run, or no co
 - Empty/short single-mode outputs are retried by `reempty.py` with a different effort: `no_think` first, falling back to the engine's normal reasoning; retried cells are marked ↻ (↻no_think / ↻reasoning / ↻retry) and retries count in the verdict.
 
 - Verdicts: ✅ all runs pass · ⚠️ mixed · ❌ all runs fail.
+
+- Throughput: per-task t/s and the Summary's "Median output tok/s" are end-to-end output tokens/s (completion tokens / wall time; for agent/scenario this includes tool/MCP/Blender time). `decode_tps` in metrics.jsonl is the pure generation rate across model calls.
 
 - Objective graders only (`tasks/<id>/checks.py`), no LLM judge.
 
