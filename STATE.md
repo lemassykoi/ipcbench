@@ -34,7 +34,7 @@ via clone-from-VM on NiPoGi.
 | F10 | P1 | `/api/oneshot` ignores sample_host; pgx2-nemochonk-64k env not wired via /api/run | done | a83fddc | /api/oneshot validates+forwards --sample-host & logs it; TARGETS pgx2-nemochonk-64k max_tokens=65536; runner.apply_target_overrides (env BENCH_MAX_TOKENS > target > task.json), reempty consistent; tests/test_target_overrides.py; 127 tests OK |
 | F11 | P1 | `reempty.py` no_think retry silent in REPORT; method claims same settings/2 runs always | done | 7078ed7 | grade runs carry re_mode; report cells append ↻no_think/↻reasoning/↻retry + legend; header 'runs/task vary by target'; method accurate; canonical regraded (same digest); tests/test_report_retries.py; 131 tests OK |
 | F12 | P1 | `report.py` table too wide, mixes adhoc/aborted/1-run experiments | done | b4df5bd | canonical targets only in main matrix/summary (10 cols), compact complete full-suite experiment section, omitted counts footer, --all legacy flag, grader digest note; tests/test_report_layout.py; 133 tests OK |
-| F13 | P1 | `chat()` strip_images mutates history permanently on any transient error | todo | — | |
+| F13 | P1 | `chat()` strip_images mutates history permanently on any transient error | done | e47e23a | chat only strips on HTTP 400/422 image-rejection w/ image content, logs + marks images_stripped in metrics/trace; transient/5xx/other 400 re-raise untouched; call_with_retry skips deterministic 4xx (except 408/429); tests/test_chat_images.py 19 tests; 152 total OK |
 | F14 | P1 | Exception path discards partial trace/rounds | todo | — | |
 | F15 | P1 | `grade.py` last-row-wins; stale `_rN` from previous runs pollute verdicts | todo | — | |
 | F16 | P1 | Dashboard XSS/token: localStorage bearer + /media HTML without CSP | todo | — | |
