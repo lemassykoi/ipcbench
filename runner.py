@@ -38,6 +38,22 @@ SYSTEM = {
 }
 
 
+class TaskRunError(Exception):
+    """Mid-run failure carrying partial trace and metrics evidence."""
+
+    def __init__(self, original, trace, rec):
+        self.original = original
+        self.trace = trace
+        self.rec = rec
+        msg = ""
+        if isinstance(trace, dict):
+            msg = trace.get("error") or ""
+        if not msg:
+            msg = str(original)[:300]
+        self.error = msg
+        super().__init__(msg)
+
+
 def load_tasks(only=None):
     out = []
     for d in sorted(os.listdir(os.path.join(HERE, "tasks"))):
@@ -252,7 +268,25 @@ def run_single(t, key, cfg, prompt, outdir, name, extra):
     t0 = time.time()
     msgs = [{"role": "system", "content": SYSTEM["single"]},
             {"role": "user", "content": prompt}]
-    result = chat(t, key, msgs, cfg["max_tokens"], extra=extra)
+    try:
+        result = chat(t, key, msgs, cfg["max_tokens"], extra=extra)
+    except Exception as e:
+        err_msg = str(e)[:300]
+        rec = metric_row(name, cfg["mode"], {"content": ""})
+        rec["test"] = name
+        rec["task"] = cfg["id"]
+        rec["turns"] = 0
+        rec["tool_calls"] = 0
+        rec["images_stripped"] = False
+        rec["total_s"] = round(time.time() - t0, 2)
+        rec["error"] = err_msg
+        rec["verdict"] = "error"
+        rec["degenerate"] = True
+        rec["ts"] = time.strftime("%F %T")
+        trace = {"target": t.get("_name"), "test": cfg["id"], "mode": "single",
+                 "rounds": [], "tool_calls": [], "answers": [],
+                 "images_stripped": False, "error": err_msg}
+        raise TaskRunError(e, trace, rec) from e
     answer = result["content"]
     images_stripped = bool(result.get("images_stripped"))
     rec = metric_row(name, cfg["mode"], result)
@@ -282,6 +316,7 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
             {"role": "user", "content": turns[0]}]
     final_result = None
     images_stripped = False
+    err = None
     try:
         for ti, turn in enumerate(turns, 1):
             if ti > 1:
@@ -290,7 +325,13 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
             for _ in range(max(1, cfg.get("max_rounds", 6))):
                 if len(rounds) >= cfg.get("max_rounds", 6):
                     break
-                m = chat(t, key, msgs, cfg["max_tokens"], tools=toolbox.tools, extra=extra)
+                try:
+                    m = chat(t, key, msgs, cfg["max_tokens"], tools=toolbox.tools, extra=extra)
+                except Exception as e:
+                    rounds.append({"round": len(rounds), "turn": ti,
+                                   "content": "", "reasoning_chars": 0, "tools": [],
+                                   "dt_s": None, "error": str(e)[:300]})
+                    raise
                 if m.get("images_stripped"):
                     images_stripped = True
                 final_result = m
@@ -317,9 +358,34 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
                 break
             if not answered and ti == len(turns):
                 answers.append("")
+    except Exception as e:
+        err = e
     finally:
         toolbox.close()
     answer = answers[-1] if answers else ""
+    if err is not None:
+        err_msg = str(err)[:300]
+        rec = metric_row(name, cfg["mode"], final_result or {"content": answer})
+        rec["test"] = name
+        rec["task"] = cfg["id"]
+        rec["prompt_tokens"] = sum(u.get("prompt_tokens", 0) for u in usage) or rec["prompt_tokens"]
+        rec["completion_tokens"] = sum(u.get("completion_tokens", 0) for u in usage) or rec["completion_tokens"]
+        rec["turns"] = len(rounds)
+        rec["tool_calls"] = len(calls)
+        rec["user_turns"] = len(answers)
+        rec["images_stripped"] = images_stripped
+        rec["total_s"] = round(time.time() - t0, 2)
+        ct = rec["completion_tokens"] or 0
+        if ct > 1:
+            rec["decode_tps"] = round(ct / max(rec["total_s"] - 0.2, 0.2), 2)
+        rec["error"] = err_msg
+        rec["verdict"] = "error"
+        rec["degenerate"] = True
+        rec["ts"] = time.strftime("%F %T")
+        trace = {"target": t.get("_name"), "test": cfg["id"], "mode": "scenario",
+                 "rounds": rounds, "tool_calls": calls, "answers": answers,
+                 "images_stripped": images_stripped, "error": err_msg}
+        raise TaskRunError(err, trace, rec) from err
     rec = metric_row(name, cfg["mode"], final_result or {"content": answer})
     rec["prompt_tokens"] = sum(u.get("prompt_tokens", 0) for u in usage) or rec["prompt_tokens"]
     rec["completion_tokens"] = sum(u.get("completion_tokens", 0) for u in usage) or rec["completion_tokens"]
@@ -408,10 +474,18 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
         except (ValueError, OSError):
             sigterm_installed = False
 
+    err = None
+    final_grade = None
     try:
         live_write("start")
         for i in range(max_rounds):
-            m = chat(t, key, msgs, cfg["max_tokens"], tools=toolbox.tools, extra=extra)
+            try:
+                m = chat(t, key, msgs, cfg["max_tokens"], tools=toolbox.tools, extra=extra)
+            except Exception as e:
+                rounds.append({"round": i, "content": "", "reasoning_chars": 0,
+                               "tools": [], "results": [], "dt_s": None,
+                               "error": str(e)[:300]})
+                raise
             if m.get("images_stripped"):
                 images_stripped = True
             final_result = m
@@ -468,7 +542,13 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
             msgs.append({"role": "user", "content":
                 "TERMINE MAINTENANT — n'appelle AUCUN outil. \u00c9cris en fran\u00e7ais ta r\u00e9ponse finale: "
                 "confirme les livrables produits et leurs chemins, puis recopie la valeur exacte demand\u00e9e."})
-            m2 = chat(t, key, msgs, 2048, tools=None, extra=extra)
+            try:
+                m2 = chat(t, key, msgs, 2048, tools=None, extra=extra)
+            except Exception as e:
+                rounds.append({"round": len(rounds), "content": "", "reasoning_chars": 0,
+                               "tools": [], "results": [], "final_nudge": True,
+                               "dt_s": None, "error": str(e)[:300]})
+                raise
             if m2.get("images_stripped"):
                 images_stripped = True
             answer = (m2.get("content") or "").strip()
@@ -478,6 +558,8 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
                            "reasoning_chars": len(m2.get("reasoning") or ""),
                            "tools": [], "results": [], "final_nudge": True, "dt_s": m2.get("total")})
             print(f"[{t.get('_name')}/{cfg['id']}] final-text nudge -> {len(answer)} chars", flush=True)
+    except Exception as e:
+        err = e
     finally:
         try:
             ctx = make_ctx(outdir, cfg, answer, rounds, calls, ws)
@@ -505,6 +587,35 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
                     signal.signal(signal.SIGTERM, prev_sigterm)
                 except (ValueError, OSError):
                     pass
+    if err is not None:
+        err_msg = str(err)[:300]
+        rec = metric_row(name, cfg["mode"], final_result or {"content": answer})
+        rec["test"] = name
+        rec["task"] = cfg["id"]
+        rec["prompt_tokens"] = sum(u.get("prompt_tokens", 0) for u in usage) or rec["prompt_tokens"]
+        rec["completion_tokens"] = sum(u.get("completion_tokens", 0) for u in usage) or rec["completion_tokens"]
+        rec["turns"] = len(rounds)
+        rec["tool_calls"] = len(calls)
+        rec["retries"] = sum(1 for c in calls if c.get("error") and not c.get("forced_error"))
+        rec["self_recovered"] = False
+        rec["nudges"] = nudges
+        rec["final_nudge"] = any(r.get("final_nudge") for r in rounds)
+        rec["images_stripped"] = images_stripped
+        rec["total_s"] = round(time.time() - t0, 2)
+        ct = rec["completion_tokens"] or 0
+        if ct > 1:
+            rec["decode_tps"] = round(ct / max(rec["total_s"] - 0.2, 0.2), 2)
+        rec["preview_grade"] = final_grade
+        rec["error"] = err_msg
+        rec["verdict"] = "error"
+        rec["degenerate"] = True
+        rec["ts"] = time.strftime("%F %T")
+        trace = {"target": t.get("_name"), "test": cfg["id"], "mode": "agent",
+                 "rounds": rounds, "tool_calls": calls, "answers": [answer],
+                 "final_grade": final_grade, "workspace_files": files_in(ws),
+                 "serve_url": serve_url, "images_stripped": images_stripped,
+                 "error": err_msg}
+        raise TaskRunError(err, trace, rec) from err
     rec = metric_row(name, cfg["mode"], final_result or {"content": answer})
     rec["prompt_tokens"] = sum(u.get("prompt_tokens", 0) for u in usage) or rec["prompt_tokens"]
     rec["completion_tokens"] = sum(u.get("completion_tokens", 0) for u in usage) or rec["completion_tokens"]
@@ -610,6 +721,26 @@ def _main_locked(a, t):
                     rec["verdict"] = "ungraded"
                 rec["degenerate"] = (not (answer or "").strip() or
                                      bool(re.search(r"<tool_call>|\[TOOL_CALLS?\]", answer)))
+            except TaskRunError as e:
+                trace = dict(e.trace or {})
+                if not trace.get("target"):
+                    trace["target"] = a.target
+                if not trace.get("test"):
+                    trace["test"] = cfg["id"]
+                trace["error"] = trace.get("error") or str(e)[:300]
+                rec = dict(e.rec or {})
+                rec["test"] = name
+                rec["task"] = cfg["id"]
+                rec["error"] = rec.get("error") or trace["error"]
+                rec["verdict"] = "error"
+                rec["degenerate"] = True
+                rec["ts"] = time.strftime("%F %T")
+                answers = trace.get("answers")
+                if not isinstance(answers, list):
+                    answers = []
+                answer = answers[-1] if answers else ""
+                if not isinstance(answer, str):
+                    answer = "" if answer is None else str(answer)
             except Exception as e:
                 rec = {"test": name, "task": cfg["id"], "error": str(e)[:300],
                        "ts": time.strftime("%F %T"), "verdict": "error", "degenerate": True}
