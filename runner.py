@@ -16,7 +16,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from engine import (TARGETS, HISTORY_TARGETS, find_target, get_key, call_with_retry,
-                    metric_row, Sampler, NO_THINK)
+                    metric_row, Sampler, NO_THINK, _is_retryable_error)
 from mcp_client import ToolBox
 import bench_lock
 
@@ -99,16 +99,71 @@ def strip_images(msgs):
                            [{"type": "text", "text": "(screenshot unavailable)"}]
 
 
+_HTTP_STATUS_RE = re.compile(r"\bHTTP\s+(\d{3})\b")
+_IMAGE_REJECTION_STATUSES = {400, 422}
+_IMAGE_HINT_RE = re.compile(r"image|vision|multimodal|multi[- ]?modal|content[ _-]?part",
+                            re.IGNORECASE)
+_IMAGE_EXPLICIT_PHRASES = (
+    "vision is not supported", "image input is not supported", "image_url",
+    "unknown variant `image_url`", "multimodal", "does not support images",
+    "does not support image", "image content is not supported",
+)
+_IMAGE_PART_TYPES = {"image_url", "image", "input_image"}
+
+
+def _has_image_content(msgs):
+    """True if any message carries an image content part (e.g. image_url)."""
+    for m in (msgs or []):
+        if not isinstance(m, dict):
+            continue
+        content = m.get("content")
+        if isinstance(content, dict):
+            content = [content]
+        if not isinstance(content, list):
+            continue
+        for p in content:
+            if not isinstance(p, dict):
+                continue
+            ptype = str(p.get("type") or "")
+            if ptype in _IMAGE_PART_TYPES or "image_url" in p or "image" in ptype:
+                return True
+    return False
+
+
+def _is_image_rejection_error(exc):
+    """True only for provider 400/422 errors rejecting image/vision input
+    (or explicit image/vision rejection keywords), never for timeouts,
+    connection errors, HTTP 5xx or non-image 400s such as tool schema errors."""
+    msg = str(exc or "")
+    m = _HTTP_STATUS_RE.search(msg)
+    if m:
+        if int(m.group(1)) not in _IMAGE_REJECTION_STATUSES:
+            return False
+        return bool(_IMAGE_HINT_RE.search(msg))
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+        return False
+    low = msg.lower()
+    if any(k in low for k in ("timed out", "timeout", "connection refused",
+                              "connection reset", "connection error")):
+        return False
+    return any(p in low for p in _IMAGE_EXPLICIT_PHRASES)
+
+
 def chat(t, key, msgs, max_tokens, tools=None, extra=None):
     try:
         return call_with_retry(t["base"], key, t["model"], msgs, max_tokens,
                                tools=tools, extra=extra)
     except Exception as e:
-        if any(isinstance(m.get("content"), list) for m in msgs if m.get("role") == "tool"):
-            strip_images(msgs)
-            return call_with_retry(t["base"], key, t["model"], msgs, max_tokens,
-                                   tools=tools, extra=extra)
-        raise
+        if not (_is_image_rejection_error(e) and _has_image_content(msgs)):
+            raise
+        detail = " ".join(str(e).split())[:200]
+        print(f"[image] provider rejected image content ({detail}); "
+              "retrying without images for the rest of this run", flush=True)
+        strip_images(msgs)
+        r = call_with_retry(t["base"], key, t["model"], msgs, max_tokens,
+                            tools=tools, extra=extra)
+        r["images_stripped"] = True
+        return r
 
 
 WORKSPACE_NAME_RE = re.compile(r"^[\w.-]+$")
@@ -199,14 +254,17 @@ def run_single(t, key, cfg, prompt, outdir, name, extra):
             {"role": "user", "content": prompt}]
     result = chat(t, key, msgs, cfg["max_tokens"], extra=extra)
     answer = result["content"]
+    images_stripped = bool(result.get("images_stripped"))
     rec = metric_row(name, cfg["mode"], result)
     rec["turns"] = 1
     rec["tool_calls"] = 0
+    rec["images_stripped"] = images_stripped
     rec["total_s"] = round(time.time() - t0, 2)
     trace = {"target": t.get("_name"), "test": cfg["id"], "mode": "single",
              "rounds": [{"round": 0, "content": answer[:1200],
                          "reasoning_chars": len(result["reasoning"]), "dt_s": result["total"]}],
-             "tool_calls": [], "answers": [answer]}
+             "tool_calls": [], "answers": [answer],
+             "images_stripped": images_stripped}
     return answer, rec, trace, result
 
 
@@ -223,6 +281,7 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
     msgs = [{"role": "system", "content": SYSTEM["scenario"]},
             {"role": "user", "content": turns[0]}]
     final_result = None
+    images_stripped = False
     try:
         for ti, turn in enumerate(turns, 1):
             if ti > 1:
@@ -232,6 +291,8 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
                 if len(rounds) >= cfg.get("max_rounds", 6):
                     break
                 m = chat(t, key, msgs, cfg["max_tokens"], tools=toolbox.tools, extra=extra)
+                if m.get("images_stripped"):
+                    images_stripped = True
                 final_result = m
                 usage.append(m.get("usage") or {})
                 tcs = m.get("tool_calls") or []
@@ -265,6 +326,7 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
     rec["turns"] = len(rounds)
     rec["tool_calls"] = len(calls)
     rec["user_turns"] = len(answers)
+    rec["images_stripped"] = images_stripped
     rec["total_s"] = round(time.time() - t0, 2)
     ct = rec["completion_tokens"] or 0
     if ct > 1:
@@ -276,7 +338,8 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
         except Exception as e:
             rec["preview_grade"] = {"error": str(e)[:200]}
     trace = {"target": t.get("_name"), "test": cfg["id"], "mode": "scenario",
-             "rounds": rounds, "tool_calls": calls, "answers": answers}
+             "rounds": rounds, "tool_calls": calls, "answers": answers,
+             "images_stripped": images_stripped}
     return answer, rec, trace, ctx
 
 
@@ -320,6 +383,7 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
     msgs = [{"role": "system", "content": SYSTEM["agent"]},
             {"role": "user", "content": prompt + f"\n\nTon workspace est {ws}."}]
     final_result = None
+    images_stripped = False
     answer = ""
     nudges = 0
     max_rounds = cfg.get("max_rounds", 24)
@@ -348,6 +412,8 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
         live_write("start")
         for i in range(max_rounds):
             m = chat(t, key, msgs, cfg["max_tokens"], tools=toolbox.tools, extra=extra)
+            if m.get("images_stripped"):
+                images_stripped = True
             final_result = m
             usage.append(m.get("usage") or {})
             tcs = m.get("tool_calls") or []
@@ -403,6 +469,8 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
                 "TERMINE MAINTENANT — n'appelle AUCUN outil. \u00c9cris en fran\u00e7ais ta r\u00e9ponse finale: "
                 "confirme les livrables produits et leurs chemins, puis recopie la valeur exacte demand\u00e9e."})
             m2 = chat(t, key, msgs, 2048, tools=None, extra=extra)
+            if m2.get("images_stripped"):
+                images_stripped = True
             answer = (m2.get("content") or "").strip()
             usage.append(m2.get("usage") or {})
             final_result = m2
@@ -446,6 +514,7 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
     rec["self_recovered"] = any(c.get("error") for c in calls) and final_grade.get("pass") is True
     rec["nudges"] = nudges
     rec["final_nudge"] = any(r.get("final_nudge") for r in rounds)
+    rec["images_stripped"] = images_stripped
     rec["total_s"] = round(time.time() - t0, 2)
     ct = rec["completion_tokens"] or 0
     if ct > 1:
@@ -454,7 +523,7 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
     trace = {"target": t.get("_name"), "test": cfg["id"], "mode": "agent",
              "rounds": rounds, "tool_calls": calls, "answers": [answer],
              "final_grade": final_grade, "workspace_files": files_in(ws),
-             "serve_url": serve_url}
+             "serve_url": serve_url, "images_stripped": images_stripped}
     return answer, rec, trace, ctx
 
 

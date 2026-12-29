@@ -2,6 +2,7 @@
 """Engine layer for ipcbench: targets, streaming chat calls, calibration, resource sampling."""
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -324,6 +325,19 @@ def call(base, key, model, messages, max_tokens, tools=None, extra=None,
             "finish_reason": finish}
 
 
+NON_RETRYABLE_HTTP_CODES = {400, 401, 403, 404, 409, 422}
+_HTTP_STATUS_RE = re.compile(r"\bHTTP\s+(\d{3})\b")
+
+
+def _is_retryable_error(exc):
+    """False for deterministic HTTP 4xx (bad request/auth/etc.); True for
+    HTTP 408/429/5xx, timeouts, connection errors and other exceptions."""
+    m = _HTTP_STATUS_RE.search(str(exc or ""))
+    if m:
+        return int(m.group(1)) not in NON_RETRYABLE_HTTP_CODES
+    return True
+
+
 def call_with_retry(base, key, model, messages, max_tokens, tools=None, extra=None,
                     retries=RETRIES):
     last = None
@@ -334,6 +348,8 @@ def call_with_retry(base, key, model, messages, max_tokens, tools=None, extra=No
             return r
         except Exception as e:
             last = e
+            if not _is_retryable_error(e):
+                raise
             time.sleep(6)
     raise RuntimeError(f"request failed after {retries + 1} attempts: {last}")
 
