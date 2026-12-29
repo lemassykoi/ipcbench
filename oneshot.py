@@ -17,6 +17,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import bench_lock
 
 # Engine-specific thinking-parameter presets (the body keys vLLM/Strata lanes expect)
 # plus the OpenAI-standard form and a raw-JSON escape hatch.
@@ -70,6 +71,21 @@ def main():
     slug = a.slug or make_slug(a.label)
     if not re.match(r"^[\w.-]+$", slug):
         sys.exit("invalid slug")
+    lock_fd = None
+    if not bench_lock.skip_if_inherited():
+        try:
+            lock_fd = bench_lock.acquire()
+        except bench_lock.LockBusy as e:
+            print(f"oneshot: {e}", file=sys.stderr)
+            return 1
+    try:
+        return _run_locked(a, extra, slug)
+    finally:
+        if lock_fd is not None:
+            bench_lock.release(lock_fd)
+
+
+def _run_locked(a, extra, slug):
     adir = os.path.join(HERE, "results", ".adhoc")
     os.makedirs(adir, exist_ok=True)
     spec = {"base": a.endpoint, "model": a.model, "key_env": a.key_env,
@@ -89,9 +105,11 @@ def main():
              ("grade", [sys.executable, "grade.py", "--target", slug]),
              ("report", [sys.executable, "report.py"])]
     failed = None
+    env = {**os.environ, "BENCH_LOCK_HELD": "1"}
     for name, cmd in steps:
         with open(os.path.join(d, name + ".log"), "w") as lg:
-            r = subprocess.run(cmd, cwd=HERE, stdout=lg, stderr=subprocess.STDOUT)
+            r = subprocess.run(cmd, cwd=HERE, stdout=lg, stderr=subprocess.STDOUT,
+                               env=env)
         if r.returncode:
             failed = name
             break

@@ -17,6 +17,7 @@ sys.path.insert(0, HERE)
 from engine import (TARGETS, find_target, get_key, call_with_retry, metric_row,
                     Sampler, NO_THINK)
 from mcp_client import ToolBox
+import bench_lock
 
 SYSTEM = {
     "single": ("Tu es un assistant méticuleux travaillant pour IPC, société de services "
@@ -419,11 +420,26 @@ def main():
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--out", default=os.path.join(HERE, "results"))
     a = ap.parse_args()
-    only = set(a.only.split(",")) if a.only else None
-    tasks = load_tasks(only)
     t = find_target(a.target)
     if t is None:
         sys.exit(f"unknown target {a.target!r}: not in TARGETS and no results/.adhoc/{a.target}.json")
+    lock_fd = None
+    if not bench_lock.skip_if_inherited():
+        try:
+            lock_fd = bench_lock.acquire()
+        except bench_lock.LockBusy as e:
+            print(f"runner: {e}", file=sys.stderr)
+            return 1
+    try:
+        return _main_locked(a, t)
+    finally:
+        if lock_fd is not None:
+            bench_lock.release(lock_fd)
+
+
+def _main_locked(a, t):
+    only = set(a.only.split(",")) if a.only else None
+    tasks = load_tasks(only)
     t["_name"] = a.target
     key = get_key(t)
     outdir = os.path.join(a.out, a.target)
@@ -491,7 +507,8 @@ def main():
         dump_res()
     status(done, "ALL DONE")
     print(f"[runner:{a.target}] finished {len(done)} runs")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
