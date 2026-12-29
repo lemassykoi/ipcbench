@@ -17,8 +17,24 @@ T_JSON="${T_JSON//\"/\\\"}"
 printf '{"pid":%d,"prog":"run_target.sh","cmdline":"run_target.sh %s","ts":"%s"}\n' \
     "$$" "$T_JSON" "$(date +%FT%T)" >&9
 mkdir -p "results/$T"
-python3 runner.py --target "$T" "$@" > "results/$T/runner.log" 2>&1
-python3 reempty.py --target "$T" > "results/$T/reempty.log" 2>&1
-python3 grade.py --target "$T" > "results/$T/grade.log" 2>&1
-python3 report.py > "results/$T/report.log" 2>&1
-echo "RUN_COMPLETE $T $(date +%F_%T)" > "results/$T/.complete"
+d="results/$T"
+# Never let a stale marker from an earlier run survive a failed rerun.
+rm -f "$d/.complete" "$d/.failed"
+
+run_step() {
+    step="$1"
+    shift
+    "$@" > "$d/$step.log" 2>&1
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "run_target: step '$step' failed for target $T (exit $rc); aborting without .complete" >&2
+        exit "$rc"
+    fi
+}
+
+run_step runner python3 runner.py --target "$T" "$@"
+run_step reempty python3 reempty.py --target "$T"
+run_step grade python3 grade.py --target "$T"
+run_step report python3 report.py
+
+echo "RUN_COMPLETE $T $(date +%F_%T)" > "$d/.complete"

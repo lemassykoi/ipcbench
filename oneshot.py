@@ -92,9 +92,18 @@ def _run_locked(a, extra, slug):
             "extra": extra, "sample_host": a.sample_host,
             "label": f"{a.label} — {a.model} (one-shot {time.strftime('%F %T')})",
             "ts": time.strftime("%F %T")}
-    json.dump(spec, open(os.path.join(adir, slug + ".json"), "w"), indent=1)
+    with open(os.path.join(adir, slug + ".json"), "w") as f:
+        json.dump(spec, f, indent=1)
 
     d = os.path.join(HERE, "results", slug)
+    os.makedirs(d, exist_ok=True)
+    # A rerun of the same slug must never inherit a stale completion marker
+    # from an earlier run; it is written again only if every step succeeds.
+    for marker in (".complete", ".failed"):
+        try:
+            os.remove(os.path.join(d, marker))
+        except FileNotFoundError:
+            pass
     for sub in ("transcripts", "traces", "workspaces"):
         os.makedirs(os.path.join(d, sub), exist_ok=True)
     runner_cmd = [sys.executable, "runner.py", "--target", slug, "--runs", str(a.runs)]
@@ -114,12 +123,18 @@ def _run_locked(a, extra, slug):
             failed = name
             break
 
-    json.dump({"slug": slug, "label": a.label, "endpoint": a.endpoint, "model": a.model,
-               "effort": a.effort, "runs": a.runs, "tasks": a.tasks, "failed_step": failed,
-               "ts": time.strftime("%F %T")},
-              open(os.path.join(d, "oneshot.json"), "w"), indent=1)
-    open(os.path.join(d, ".complete"), "w").write(
-        f"RUN_COMPLETE {slug} {time.strftime('%F_%T')}\n")
+    with open(os.path.join(d, "oneshot.json"), "w") as f:
+        json.dump({"slug": slug, "label": a.label, "endpoint": a.endpoint, "model": a.model,
+                   "effort": a.effort, "runs": a.runs, "tasks": a.tasks, "failed_step": failed,
+                   "ts": time.strftime("%F %T")},
+                  f, indent=1)
+    if failed is None:
+        with open(os.path.join(d, ".complete"), "w") as f:
+            f.write(f"RUN_COMPLETE {slug} {time.strftime('%F_%T')}\n")
+    else:
+        with open(os.path.join(d, ".failed"), "w") as f:
+            json.dump({"slug": slug, "failed_step": failed,
+                       "ts": time.strftime("%F %T")}, f, indent=1)
     print(slug, "ONESHOT_DONE" if not failed else f"ONESHOT_FAILED@{failed}", flush=True)
     return 0 if not failed else 1
 
