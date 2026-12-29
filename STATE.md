@@ -30,7 +30,7 @@ via clone-from-VM on NiPoGi.
 | F6 | P1 | Single-runner lock non-atomic & bypassable by CLI; add flock | done | 65d42ab | bench_lock.py flock on results/.bench.lock (BENCH_LOCK_PATH override), wired runner/oneshot/run_target.sh via BENCH_LOCK_HELD; tests/test_bench_lock.py 8 tests, 82 total OK |
 | F7 | P1 | `.complete` written even on failure (run_target.sh, oneshot.py) | done | 8084d67 | run_target stops on first failing step, propagates rc, .complete only on all-ok; oneshot clears stale markers, writes .failed, .complete only on success; tests/test_complete_marker.py; 89 tests OK |
 | F8 | P1 | Stale `_live.json` after abort shows phantom live task | done | 32ecf6d | status.py filters live by pid+runner cmdline+target; abort cleans stale _live.json (cleaned count); runner SIGTERM handler raises SystemExit so finally removes live; tests/test_live_status.py; 96 tests OK |
-| F9 | P1 | `/api/run` on adhoc slug broken (key_env not passed); dead historical targets accepted | todo | — | |
+| F9 | P1 | `/api/run` on adhoc slug broken (key_env not passed); dead historical targets accepted | done | 56cb1a5 | engine.HISTORY_TARGETS + is_runnable_target; check_run_target rejects history(400)/adhoc(400 use /api/oneshot)/unknown(404); /api/engines runnable flags; UI filters; get_key clear missing-env error; runner blocks history; tests/test_run_guards.py; 112 tests OK |
 | F10 | P1 | `/api/oneshot` ignores sample_host; pgx2-nemochonk-64k env not wired via /api/run | todo | — | |
 | F11 | P1 | `reempty.py` no_think retry silent in REPORT; method claims same settings/2 runs always | todo | — | |
 | F12 | P1 | `report.py` table too wide, mixes adhoc/aborted/1-run experiments | todo | — | |
