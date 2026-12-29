@@ -285,7 +285,9 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
     httpd = None
     serve_url = None
     if cfg.get("serve"):
-        httpd, serve_url = start_server(ws)
+        serve_root = (os.path.join(HERE, cfg["serve_dir"])
+                      if cfg.get("serve_dir") else ws)
+        httpd, serve_url = start_server(serve_root)
         prompt = prompt.replace("{SERVE_URL}", serve_url)
     toolbox = open_toolbox(cfg.get("tools", []), ws, cfg.get("images", False),
                            f"{t.get('_name')}/{cfg['id']}")

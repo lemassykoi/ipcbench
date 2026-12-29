@@ -6,8 +6,9 @@
   "max_rounds": 18,
   "max_tokens": 32768,
   "prompt": "prompt.txt",
-  "fixtures": [["fixtures/captcha/challenge.html", "challenge.html"]],
+  "fixtures": [],
   "serve": true,
+  "serve_dir": "fixtures/captcha",
   "reference": "reference.md",
   "checks": "checks.py",
   "images": true
