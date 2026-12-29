@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,11 +44,130 @@ ONLINE_TOOL = {"type": "function", "function": {
 
 
 def safe_join(ws, path):
-    fp = os.path.realpath(os.path.join(ws, path))
+    """Resolve a path against ws and require its realpath to stay inside ws.
+
+    Rejects empty paths, NUL/control characters, absolute outside paths,
+    ``..`` escapes and symlinks pointing outside the workspace.
+    """
+    if not isinstance(path, str) or not path:
+        raise ValueError("path must be a non-empty string")
+    if re.search(r"[\x00-\x1f\x7f]", path):
+        raise ValueError("path contains control characters")
     root = os.path.realpath(ws)
-    if not fp.startswith(root + os.sep) and fp != root:
+    fp = os.path.realpath(os.path.join(ws, path))
+    if fp != root and not fp.startswith(root + os.sep):
         raise ValueError("path escapes workspace")
     return fp
+
+
+_BRAVE_SAFE_FLAGS = {
+    "--headless", "--headless=new", "--disable-gpu", "--no-sandbox",
+    "--dump-dom", "--hide-scrollbars",
+}
+_BRAVE_VTB_RE = re.compile(r"--virtual-time-budget=\d+")
+_SHELL_META_RE = re.compile(r"[;|><&`]")
+
+
+def _require_ws_path(ws, arg, *, must_exist=False, must_file=False):
+    try:
+        fp = safe_join(ws, arg)
+    except ValueError as e:
+        raise ValueError(f"{e}: {arg!r}") from None
+    if must_file:
+        if not os.path.isfile(fp):
+            raise ValueError(f"not an existing regular file in workspace: {arg!r}")
+    elif must_exist and not os.path.exists(fp):
+        raise ValueError(f"path does not exist in workspace: {arg!r}")
+    return fp
+
+
+def validate_exec_cmd(ws, cmd):
+    """Validate one allowlisted workspace command; return argv or raise ValueError."""
+    if not isinstance(cmd, str):
+        raise ValueError("cmd must be a string")
+    if re.search(r"[\x00-\x1f\x7f]", cmd):
+        raise ValueError("newlines/control characters not allowed")
+    inner = cmd.strip()
+    if len(inner) >= 2 and inner.startswith("`") and inner.endswith("`"):
+        inner = inner[1:-1].strip()
+    if not inner:
+        raise ValueError("empty command")
+    if _SHELL_META_RE.search(inner):
+        raise ValueError("one plain allowlisted command (no ; | > < & `)")
+    try:
+        argv = shlex.split(inner)
+    except ValueError:
+        raise ValueError("invalid shell quoting")
+    if not argv:
+        raise ValueError("empty command")
+    prog = argv[0]
+
+    if prog == "ls":
+        for tok in argv[1:]:
+            if tok in ("-l", "-la"):
+                continue
+            if tok.startswith("-"):
+                raise ValueError("ls only allows -l or -la")
+            _require_ws_path(ws, tok)
+        return argv
+
+    if prog == "cat":
+        if len(argv) != 2:
+            raise ValueError("cat requires exactly one workspace file")
+        arg = argv[1]
+        if arg.startswith("-"):
+            raise ValueError("cat options are not allowed")
+        _require_ws_path(ws, arg, must_file=True)
+        return argv
+
+    if prog == "unzip":
+        if len(argv) != 3 or argv[1] != "-l":
+            raise ValueError("only 'unzip -l FILE' is allowed")
+        arg = argv[2]
+        if arg.startswith("-"):
+            raise ValueError("unzip path must not start with '-'")
+        _require_ws_path(ws, arg, must_exist=True)
+        return argv
+
+    if prog in ("python3", "node"):
+        if len(argv) < 2:
+            raise ValueError(f"{prog} requires a workspace script path")
+        script = argv[1]
+        if script.startswith("-"):
+            raise ValueError(f"{prog} options such as -c/-m/-e/- are not allowed")
+        _require_ws_path(ws, script, must_file=True)
+        for tok in argv[2:]:
+            if tok.startswith("-"):
+                raise ValueError("option arguments are not allowed")
+            if "/" in tok or ".." in tok or tok.startswith("~"):
+                _require_ws_path(ws, tok)
+        return argv
+
+    if prog == "brave-browser":
+        operands = []
+        for tok in argv[1:]:
+            if tok.startswith("-"):
+                if tok in _BRAVE_SAFE_FLAGS or _BRAVE_VTB_RE.fullmatch(tok):
+                    continue
+                raise ValueError(f"brave-browser flag not allowed: {tok}")
+            operands.append(tok)
+        if len(operands) != 1:
+            raise ValueError("brave-browser requires exactly one file:// workspace operand")
+        url = operands[0]
+        if not url.startswith("file://"):
+            raise ValueError("brave-browser only allows a file:// workspace URL")
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:
+            raise ValueError("invalid file:// URL")
+        if (parts.scheme != "file" or parts.netloc or parts.query or parts.fragment
+                or not parts.path.startswith("/")):
+            raise ValueError("only local file:/// workspace paths are allowed")
+        target = urllib.parse.unquote(parts.path)
+        _require_ws_path(ws, target, must_file=True)
+        return argv
+
+    raise ValueError("command not in allowlist")
 
 
 class StdioMCP:
@@ -299,24 +419,14 @@ class ToolBox:
         if name == "read_file":
             return open(safe_join(self.workspace, args["path"]), errors="replace").read()[:12000]
         if name == "list_dir":
-            return "\n".join(sorted(os.listdir(self.workspace)))[:4000]
+            root = safe_join(self.workspace, ".")
+            return "\n".join(sorted(os.listdir(root)))[:4000]
         if name == "exec":
-            cmd = args.get("cmd", "").strip().strip("`")
-            if re.search(r"[;|>&]", cmd):
-                return "DENIED: one plain allowlisted command (no ; | > &)"
-            root = os.path.realpath(self.workspace)
-            ok = (re.match(r"^python3 \S+.*$", cmd) or re.match(r"^node \S+.*$", cmd)
-                  or cmd in ("ls", "ls -la") or re.match(r"^cat \S+$", cmd)
-                  or re.match(r"^unzip -l \S+$", cmd)
-                  or (cmd.startswith("brave-browser --headless") and "file://" in cmd))
-            if not ok:
-                return "DENIED: command not in allowlist"
-            if cmd.startswith("cat ") or cmd.startswith("python3 ") or cmd.startswith("node "):
-                target = cmd.split(None, 1)[1].split()[0]
-                if target.startswith("/") and not os.path.realpath(target).startswith(root):
-                    return "DENIED: path escapes workspace"
             try:
-                argv = shlex.split(cmd)
+                argv = validate_exec_cmd(self.workspace, args.get("cmd", ""))
+            except ValueError as e:
+                return f"DENIED: {e}"
+            try:
                 r = subprocess.run(argv, cwd=self.workspace, capture_output=True,
                                    text=True, timeout=120)
                 out = r.stdout + ("\n[stderr]\n" + r.stderr if r.stderr else "")
