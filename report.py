@@ -54,11 +54,33 @@ def verdict(g):
     return {"pass": "✅", "partial": "⚠️", "fail": "❌"}.get(g.get("verdict"), "—")
 
 
+def retry_markers(runs, rows=None):
+    """Display markers for reempty-retried runs (empty string if none)."""
+    rows = rows or {}
+    markers = []
+    for r in runs or []:
+        if not r.get("re"):
+            continue
+        mode = r.get("re_mode")
+        if not mode:
+            row = rows.get(r.get("run")) or {}
+            mode = row.get("re_mode")
+        if mode in ("no_think", "reasoning"):
+            m = "↻" + mode
+        elif mode:
+            m = "↻" + str(mode)
+        else:
+            m = "↻retry"
+        if m not in markers:
+            markers.append(m)
+    return " · " + " ".join(markers) if markers else ""
+
+
 def main():
     targets = sorted({d for d in os.listdir(os.path.join(HERE, "results"))
                       if os.path.isfile(os.path.join(HERE, "results", d, "metrics.jsonl"))})
     L = ["# ipcbench — real-work agent benchmark",
-         f"_seed 42 · temp 0 · 2 runs/task · {time.strftime('%F %H:%M')}_\n",
+         f"_seed 42 · temp 0 · runs/task vary by target · {time.strftime('%F %H:%M')}_\n",
          "## Per-task results\n",
          "| Task | Category | " + " | ".join(disp(t) for t in targets) + " |",
          "|---|---|" + "---|" * len(targets)]
@@ -75,9 +97,10 @@ def main():
             tools = med([r["tool_calls"] for r in runs])
             bad = any(r.get("degenerate") for r in runs)
             cells.append(f"{c} {tps or '—'} t/s · {turns or 0}r · {tools or 0} tools"
-                         + (" · ⚠output" if bad else ""))
+                         + (" · ⚠output" if bad else "")
+                         + retry_markers(runs, rows))
         L.append(f"| `{tid}` | {cfg['category']} | " + " | ".join(cells) + " |")
-    L += ["\nLegend: ✅ both runs pass · ⚠️ mixed · ❌ both fail · ⚠output = empty/malformed output seen.",
+    L += ["\nLegend: ✅ all runs pass · ⚠️ mixed · ❌ all runs fail · ⚠output = empty/malformed output seen · ↻no_think / ↻reasoning / ↻retry = reempty retry with different effort (no_think first, else base reasoning).",
           "\n## Summary\n",
           "| Target | Pass | Partial | Fail | Runs | Median decode tok/s |",
           "|---|---|---|---|---|---|"]
@@ -88,7 +111,9 @@ def main():
         L.append(f"| {disp(t)} | {s.get('pass', 0)} | {s.get('partial', 0)} | "
                  f"{s.get('fail', 0)} | {len(rows)} | {tps or '—'} |")
     L += ["\n## Method\n",
-          "- Same tasks and settings on every target; thinking at production effort.\n",
+          "- Shared task definitions, but runs/task vary by target (including one-shot subset targets) and engine settings are target-specific: reasoning-effort presets differ per engine, not one uniform production effort.\n",
+          "- Empty/short single-mode outputs are retried by `reempty.py` with a different effort: `no_think` first, falling back to the engine's normal reasoning; retried cells are marked ↻ (↻no_think / ↻reasoning / ↻retry) and retries count in the verdict.\n",
+          "- Verdicts: ✅ all runs pass · ⚠️ mixed · ❌ all runs fail.\n",
           "- Objective graders only (`tasks/<id>/checks.py`), no LLM judge.\n",
           "- `online_search` uses the real Tavily MCP; Blender and Playwright use real MCP sessions.\n",
           "- Details, traces and screenshots are available in the shipped dashboard (`dashboard/`).\n"]

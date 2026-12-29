@@ -88,8 +88,12 @@ class GradeMetadataTest(unittest.TestCase):
             outdir = os.path.join(tmp, "results", target)
             _write(os.path.join(outdir, "metrics.jsonl"),
                    json.dumps({"test": "demo-task_r1", "decode_tps": 10.0,
+                               "turns": 1, "tool_calls": 0, "re": True,
+                               "re_mode": "no_think"}) + "\n" +
+                   json.dumps({"test": "demo-task_r2", "decode_tps": 12.0,
                                "turns": 1, "tool_calls": 0}) + "\n")
             _write(os.path.join(outdir, "transcripts", "demo-task_r1.out.txt"), "ok\n")
+            _write(os.path.join(outdir, "transcripts", "demo-task_r2.out.txt"), "ok\n")
             buf = io.StringIO()
             with mock.patch.object(GRADE, "HERE", tmp), \
                  mock.patch.object(GRADE, "load_tasks", return_value=[dict(cfg)]), \
@@ -106,6 +110,13 @@ class GradeMetadataTest(unittest.TestCase):
             self.assertEqual(grades["summary"], expected_summary)
             self.assertIn("demo-task", grades["tests"])
             self.assertEqual(grades["tests"]["demo-task"]["verdict"], "pass")
+            runs = grades["tests"]["demo-task"]["runs"]
+            self.assertEqual([r["run"] for r in runs],
+                             ["demo-task_r1", "demo-task_r2"])
+            self.assertIs(runs[0]["re"], True)
+            self.assertEqual(runs[0]["re_mode"], "no_think")
+            self.assertIs(runs[1]["re"], False)
+            self.assertIsNone(runs[1]["re_mode"])
             self.assertIn("grader", grades)
             meta = grades["grader"]
             self.assertEqual(set(meta), {"checks_digest", "tasks", "ts"})

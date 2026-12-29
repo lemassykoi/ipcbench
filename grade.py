@@ -95,6 +95,7 @@ def main():
                     g = {"pass": False, "issues": [f"grader error: {e}"], "checks": {}}
             runs.append({"run": r, "pass": g.get("pass"), "issues": g.get("issues", []),
                          "checks": g.get("checks", {}), "re": bool(rec.get("re")),
+                         "re_mode": rec.get("re_mode"),
                          "degenerate": bool(rec.get("degenerate")),
                          "decode_tps": rec.get("decode_tps"), "turns": rec.get("turns"),
                          "tool_calls": rec.get("tool_calls")})
