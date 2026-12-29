@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -147,45 +146,61 @@ class OneshotCompleteMarkerTest(unittest.TestCase):
 class RunTargetScriptCompleteMarkerTest(unittest.TestCase):
     TARGET = "__f7_invalid_target__"
 
-    def setUp(self):
-        self.script = os.path.join(REPO_ROOT, "scripts", "run_target.sh")
-        self.tdir = os.path.join(REPO_ROOT, "results", self.TARGET)
-        self.addCleanup(shutil.rmtree, self.tdir, ignore_errors=True)
-
     def test_script_syntax(self):
-        r = subprocess.run(["bash", "-n", self.script],
+        script = os.path.join(REPO_ROOT, "scripts", "run_target.sh")
+        r = subprocess.run(["bash", "-n", script],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_invalid_target_fails_without_complete_and_cleans_up(self):
-        try:
+        # Run the real script body in a sandbox repository copy: only the
+        # hard-coded repo cd is redirected so the real results/ tree is never
+        # written to by the test suite.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "repo")
+            os.makedirs(os.path.join(repo, "scripts"))
+            real_script = os.path.join(REPO_ROOT, "scripts", "run_target.sh")
+            with open(real_script, encoding="utf-8") as f:
+                src = f.read()
+            sandbox_src = re.sub(r"(?m)^cd .*$", f"cd {repo}", src, count=1)
+            self.assertNotEqual(sandbox_src, src, "script cd line not found")
+            script = os.path.join(repo, "scripts", "run_target.sh")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write(sandbox_src)
+            os.chmod(script, 0o755)
+            with open(os.path.join(repo, "runner.py"), "w", encoding="utf-8") as f:
+                f.write("import sys\n"
+                        "sys.stderr.write('fake runner failure\\n')\n"
+                        "sys.exit(2)\n")
+
+            tdir = os.path.join(repo, "results", self.TARGET)
+            os.makedirs(tdir, exist_ok=True)
             # Also prove a stale marker from a previous run does not survive.
-            os.makedirs(self.tdir, exist_ok=True)
-            with open(os.path.join(self.tdir, ".complete"), "w") as f:
+            with open(os.path.join(tdir, ".complete"), "w") as f:
                 f.write(f"RUN_COMPLETE {self.TARGET} 2026-01-01_00:00:00\n")
-            with tempfile.TemporaryDirectory() as tmp:
-                lockpath = os.path.join(tmp, ".bench.lock")
-                env = {**os.environ, "BENCH_LOCK_PATH": lockpath}
-                env.pop("BENCH_LOCK_HELD", None)
-                r = subprocess.run(
-                    ["bash", self.script, self.TARGET],
-                    cwd=REPO_ROOT, env=env, capture_output=True, text=True,
-                    timeout=60)
+            lockpath = os.path.join(tmp, ".bench.lock")
+            env = {**os.environ, "BENCH_LOCK_PATH": lockpath}
+            env.pop("BENCH_LOCK_HELD", None)
+            r = subprocess.run(
+                ["bash", script, self.TARGET],
+                cwd=repo, env=env, capture_output=True, text=True,
+                timeout=60)
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("runner", r.stderr)
             self.assertIn("failed", r.stderr)
             self.assertFalse(
-                os.path.exists(os.path.join(self.tdir, ".complete")),
+                os.path.exists(os.path.join(tdir, ".complete")),
                 ".complete must not exist after a failed chain")
-            self.assertTrue(
-                os.path.isfile(os.path.join(self.tdir, "runner.log")))
+            runner_log = os.path.join(tdir, "runner.log")
+            self.assertTrue(os.path.isfile(runner_log))
+            with open(runner_log, encoding="utf-8") as f:
+                self.assertIn("fake runner failure", f.read())
             for later in ("reempty.log", "grade.log", "report.log"):
                 self.assertFalse(
-                    os.path.exists(os.path.join(self.tdir, later)),
+                    os.path.exists(os.path.join(tdir, later)),
                     f"{later} must not be produced after runner fails")
-        finally:
-            shutil.rmtree(self.tdir, ignore_errors=True)
-        self.assertFalse(os.path.exists(self.tdir))
+        self.assertFalse(os.path.exists(
+            os.path.join(REPO_ROOT, "results", self.TARGET)))
 
 
 if __name__ == "__main__":

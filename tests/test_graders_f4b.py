@@ -184,6 +184,29 @@ class PlaywrightGraderTest(unittest.TestCase):
             self.assertFalse(g["pass"])
             self.assertEqual(g["checks"]["circle_clicks"], 2)
 
+    def test_missing_result_file_and_prefix_fail(self):
+        with tempfile.TemporaryDirectory() as ws:
+            _prepare_pw_ws(ws)
+            os.remove(os.path.join(ws, "result.txt"))
+            g = self._grade(ws)
+            self.assertFalse(g["pass"])
+            self.assertFalse(g["checks"]["result_file"])
+        with tempfile.TemporaryDirectory() as ws:
+            _prepare_pw_ws(ws, result="IPC-OK-7391\n")
+            g = self._grade(ws)
+            self.assertFalse(g["pass"])
+            self.assertFalse(g["checks"]["result_file"])
+
+    def test_missing_required_browser_tool_call_fails(self):
+        for tool in ("browser_navigate", "browser_type", "browser_click"):
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as ws:
+                _prepare_pw_ws(ws)
+                calls = [c for c in _pw_calls() if c["tool"] != tool]
+                g = self._grade(ws, calls=calls)
+                self.assertFalse(g["pass"])
+                self.assertFalse(g["checks"]["call_" + tool])
+                self.assertGreaterEqual(g["checks"]["browser_calls"], 4)
+
     def test_runner_start_server_serves_challenge(self):
         fixture_dir = os.path.join(REPO_ROOT, "fixtures", "captcha")
         httpd, url = runner.start_server(fixture_dir)
@@ -459,6 +482,23 @@ class BlenderGraderTest(unittest.TestCase):
             self.assertFalse(g["pass"])
             self.assertFalse(g["checks"]["execute_blender_code"])
             self.assertGreaterEqual(g["checks"]["blender_calls"], 5)
+
+    def test_bad_glb_header_fails(self):
+        with tempfile.TemporaryDirectory() as ws:
+            _prepare_blender_ws(ws)
+            _write(ws, "exports/sensor.glb", b"not-a-glb" * 32)
+            g = self._grade(ws)
+            self.assertFalse(g["pass"])
+            self.assertTrue(g["checks"]["glb_exists"])
+            self.assertTrue(any("GLB unreadable" in i for i in g["issues"]))
+
+    def test_fewer_than_five_blender_calls_fails(self):
+        with tempfile.TemporaryDirectory() as ws:
+            _prepare_blender_ws(ws)
+            g = self._grade(ws, calls=_blender_calls()[:4])
+            self.assertFalse(g["pass"])
+            self.assertEqual(g["checks"]["blender_calls"], 4)
+            self.assertTrue(any("need >=5" in i for i in g["issues"]))
 
 
 if __name__ == "__main__":

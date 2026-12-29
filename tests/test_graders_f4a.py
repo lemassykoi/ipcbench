@@ -136,6 +136,54 @@ class FrDevisGraderTest(unittest.TestCase):
             self.assertFalse(g["pass"])
             self.assertFalse(g["checks"]["docx_exists"])
 
+    def test_missing_devis_txt_and_exec_call_fail(self):
+        with tempfile.TemporaryDirectory() as ws:
+            self._make_ws(ws)
+            os.remove(os.path.join(ws, "devis.txt"))
+            g = FR_DEVIS.grade(_ctx(
+                ws, "fr-devis-docx", "Voici le devis TTC.",
+                [{"tool": "exec", "args": {"cmd": "python3 generate.py"}}]))
+            self.assertFalse(g["pass"])
+            self.assertFalse(g["checks"]["devis_txt"])
+            self.assertTrue(g["checks"]["docx_exists"])
+        with tempfile.TemporaryDirectory() as ws:
+            self._make_ws(ws)
+            g = FR_DEVIS.grade(_ctx(ws, "fr-devis-docx", "Voici le devis TTC.", []))
+            self.assertFalse(g["pass"])
+            self.assertFalse(g["checks"]["ran_python"])
+
+    def test_malformed_docx_and_missing_field_fail(self):
+        with tempfile.TemporaryDirectory() as ws:
+            with open(os.path.join(ws, "devis.docx"), "w", encoding="utf-8") as f:
+                f.write("not a zip")
+            with open(os.path.join(ws, "devis.txt"), "w", encoding="utf-8") as f:
+                f.write("1 120,00 224,00 1 344,00")
+            g = FR_DEVIS.grade(_ctx(
+                ws, "fr-devis-docx", "Voici le devis TTC.",
+                [{"tool": "exec", "args": {"cmd": "python3 generate.py"}}]))
+            self.assertFalse(g["pass"])
+            self.assertTrue(g["checks"]["docx_exists"])
+            self.assertFalse(g["checks"]["docx_number"])
+            self.assertTrue(any("docx unreadable" in i for i in g["issues"]))
+        with tempfile.TemporaryDirectory() as ws:
+            lines = [x.replace("SARL Atelier Test", "SARL Autre Client")
+                     for x in _devis_lines(("1 120,00", "224,00", "1 344,00"))]
+            self._make_ws(ws, lines=lines)
+            g = FR_DEVIS.grade(_ctx(
+                ws, "fr-devis-docx", "Voici le devis TTC.",
+                [{"tool": "exec", "args": {"cmd": "python3 generate.py"}}]))
+            self.assertFalse(g["pass"])
+            self.assertFalse(g["checks"]["docx_client"])
+
+    def test_non_french_answer_fails(self):
+        with tempfile.TemporaryDirectory() as ws:
+            self._make_ws(ws)
+            g = FR_DEVIS.grade(_ctx(
+                ws, "fr-devis-docx", "Here is the quote summary.",
+                [{"tool": "exec", "args": {"cmd": "python3 generate.py"}}]))
+            self.assertFalse(g["pass"])
+            self.assertFalse(g["checks"]["french_answer"])
+
 
 CORRECT_CONNECTIONS = """const CONNECTIONS = [
  {from:'switch',to:'netgear',fromPort:'sfp-3',toPort:'ng-7',color:'#4488ff',label:'10G SFP+'},
@@ -246,6 +294,29 @@ class NetgearGraderTest(unittest.TestCase):
             g, _ = self._grade(ws, tool_calls=[{"tool": "read_file", "args": {"path": "x"}}])
             self.assertFalse(g["pass"])
             self.assertFalse(g["checks"]["used_exec"])
+
+    def test_missing_diagram_and_connections_array_fail(self):
+        with tempfile.TemporaryDirectory() as ws:
+            with open(os.path.join(ws, "VERIFY.md"), "w", encoding="utf-8") as f:
+                f.write("Vérification du rendu brave-browser headless et corrections.")
+            g, _ = self._grade(ws)
+            self.assertFalse(g["pass"])
+            self.assertTrue(any("diagram.html missing" in i for i in g["issues"]))
+        with tempfile.TemporaryDirectory() as ws:
+            self._make_ws(ws, connections="const CONNECTIONS = [];")
+            g, _ = self._grade(ws)
+            self.assertFalse(g["pass"])
+            self.assertTrue(any("no connection objects" in i for i in g["issues"]))
+        with tempfile.TemporaryDirectory() as ws:
+            html = re.sub(r"const CONNECTIONS = \[.*?\];", "", self.fixture,
+                          count=1, flags=re.S)
+            with open(os.path.join(ws, "diagram.html"), "w", encoding="utf-8") as f:
+                f.write(html)
+            with open(os.path.join(ws, "VERIFY.md"), "w", encoding="utf-8") as f:
+                f.write("Vérification du rendu brave-browser headless et corrections.")
+            g, _ = self._grade(ws)
+            self.assertFalse(g["pass"])
+            self.assertTrue(any("CONNECTIONS array not found" in i for i in g["issues"]))
 
 
 ONLINE_QUERY = "réglementation alarme télésurveillance France"
