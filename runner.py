@@ -15,8 +15,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from engine import (TARGETS, find_target, get_key, call_with_retry, metric_row,
-                    Sampler, NO_THINK)
+from engine import (TARGETS, HISTORY_TARGETS, find_target, get_key, call_with_retry,
+                    metric_row, Sampler, NO_THINK)
 from mcp_client import ToolBox
 import bench_lock
 
@@ -448,6 +448,10 @@ def main():
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--out", default=os.path.join(HERE, "results"))
     a = ap.parse_args()
+    if a.target in HISTORY_TARGETS:
+        print(f"runner: target {a.target!r} is historical/disabled and not runnable",
+              file=sys.stderr)
+        return 1
     t = find_target(a.target)
     if t is None:
         sys.exit(f"unknown target {a.target!r}: not in TARGETS and no results/.adhoc/{a.target}.json")
@@ -460,6 +464,9 @@ def main():
             return 1
     try:
         return _main_locked(a, t)
+    except RuntimeError as e:
+        print(f"runner: {e}", file=sys.stderr)
+        return 1
     finally:
         if lock_fd is not None:
             bench_lock.release(lock_fd)

@@ -24,7 +24,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "bridges"))
-from engine import TARGETS, find_target  # noqa: E402
+from engine import (TARGETS, HISTORY_TARGETS, find_target,  # noqa: E402
+                    is_runnable_target)
 
 try:
     from runner import load_tasks  # noqa: E402
@@ -46,6 +47,24 @@ try:
                               "targets": list(m.TARGETS)}
 except Exception:
     pass
+
+
+RUN_TARGET_RE = re.compile(r"^[\w.-]+$")
+
+
+def check_run_target(target):
+    """Validate a /api/run target. Returns (http_code, error_or_None)."""
+    target = str(target or "")
+    if not RUN_TARGET_RE.match(target):
+        return 400, "bad target"
+    if target in HISTORY_TARGETS:
+        return 400, f"historical/disabled target {target!r} is not runnable via API"
+    if is_runnable_target(target):
+        return 200, None
+    if find_target(target) is not None:
+        return 400, (f"ad-hoc one-shot slug {target!r} cannot be re-run via /api/run; "
+                     "use /api/oneshot with endpoint/model/key")
+    return 404, f"unknown target {target}"
 
 
 def _mtime(p):
@@ -517,10 +536,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/run":
             target = str(body.get("target") or "")
-            if not re.match(r"^[\w.-]+$", target):
-                return 400, {"error": "bad target"}
-            if target not in TARGETS and find_target(target) is None:
-                return 404, {"error": f"unknown target {target}"}
+            code, err = check_run_target(target)
+            if err is not None:
+                return code, {"error": err}
             cmd = ["bash", "scripts/run_target.sh", target]
             try:
                 rn = int(body.get("runs", 2))
@@ -618,7 +636,11 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/engines":
             out, seen = [], set()
             for n in sorted(TARGETS):
-                out.append({"name": n, "kind": "configured"})
+                item = {"name": n, "kind": "configured",
+                        "runnable": is_runnable_target(n)}
+                if n in HISTORY_TARGETS:
+                    item["history"] = True
+                out.append(item)
                 seen.add(n)
             ad = os.path.join(ROOT, "results", ".adhoc")
             for f in sorted(os.listdir(ad)) if os.path.isdir(ad) else []:
@@ -628,7 +650,8 @@ class Handler(BaseHTTPRequestHandler):
                 if n in seen:
                     continue
                 spec = _json_safe(os.path.join(ad, f)) or {}
-                out.append({"name": n, "kind": "adhoc", "endpoint": spec.get("base"),
+                out.append({"name": n, "kind": "adhoc", "runnable": False,
+                            "endpoint": spec.get("base"),
                             "model": spec.get("model"), "label": spec.get("label")})
                 seen.add(n)
             self._send(200, json.dumps(out).encode(), "application/json")

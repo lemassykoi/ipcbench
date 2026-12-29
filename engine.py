@@ -97,6 +97,19 @@ TARGETS = {
                    sample_host="10.0.0.193"),
 }
 
+# Dead historical target configs kept in TARGETS for the results history (F19
+# will clean them up). They must never be triggerable via /api/run or runner.py.
+HISTORY_TARGETS = {
+    "4070", "3090", "gb10", "pgx1", "pgx-tp2", "pair-tf", "pair-qwen",
+    "pair-hy4", "pair-glm53", "3090-v31-yarn524k",
+}
+
+
+def is_runnable_target(name):
+    """True only for configured, active targets (not history, not ad-hoc)."""
+    return name in TARGETS and name not in HISTORY_TARGETS
+
+
 LABEL = {
     "pair-hy4": "PAIR 2xGB10 vLLM Hy4-flash NVFP4 TP2 (1M)",
     "3090": "3090 Strata Qwen3.8-Flash-Next IQ4_XS (1M)",
@@ -144,17 +157,28 @@ def find_target(name):
 
 
 def get_key(target):
-    if target.get("key_env"):
-        k = os.environ.get(target["key_env"], "").strip()
+    env_name = target.get("key_env")
+    if env_name:
+        k = os.environ.get(env_name, "").strip()
         if k:
             return k
     if target.get("key_file"):
         return open(os.path.expanduser(target["key_file"])).read().strip()
-    if target.get("key_host"):
-        r = subprocess.run(["ssh", f"clement@{target['key_host']}", f"cat {target['key_path']}"],
+    key_host = target.get("key_host")
+    key_path = target.get("key_path")
+    if key_host and key_path:
+        r = subprocess.run(["ssh", f"clement@{key_host}", f"cat {key_path}"],
                            capture_output=True, text=True, timeout=20)
         return r.stdout.strip()
-    return open(os.path.expanduser(target["key_path"])).read().strip()
+    if key_path:
+        return open(os.path.expanduser(key_path)).read().strip()
+    if env_name:
+        raise RuntimeError(
+            f"missing API key env {env_name} for this target "
+            "(ad-hoc slugs cannot be re-run without the key)")
+    raise RuntimeError(
+        "no API key configured for this target "
+        "(needs key_env/key_file/key_host+key_path/key_path)")
 
 
 def filler_unit(i):

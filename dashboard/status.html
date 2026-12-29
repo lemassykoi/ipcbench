@@ -267,7 +267,7 @@ async function loadEngines() {
   try {
     const e = await (await fetch('/api/engines')).json();
     const cur = document.getElementById('targ').value;
-    document.getElementById('targ').innerHTML = e.map(x =>
+    document.getElementById('targ').innerHTML = e.filter(x => x.runnable !== false).map(x =>
       `<option value="${esc(x.name)}"${x.name === cur ? ' selected' : ''}>${esc(x.name)}${x.kind === 'adhoc' ? ' (one-shot)' : ''}</option>`).join('');
   } catch (e) {}
 }
