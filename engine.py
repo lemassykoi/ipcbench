@@ -213,44 +213,228 @@ class Sampler(threading.Thread):
             self.stop_flag.wait(5)
 
 
-def call(base, key, model, messages, max_tokens, tools=None, extra=None,
-         stream_for_ttft=True):
+def _build_call_body(model, messages, max_tokens, tools=None, extra=None,
+                     stream_for_ttft=True):
     body = {"model": model, "messages": messages, "temperature": 0.0, "seed": 42,
-            "max_tokens": max_tokens, "top_k": 20, "min_p": 0.0,
-            "repetition_penalty": 1.0, "stream": stream_for_ttft,
+            "max_tokens": max_tokens, "stream": stream_for_ttft,
             "stream_options": {"include_usage": True}}
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
     if extra:
         body.update(extra)
-    data = json.dumps(body).encode()
-    req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=data,
-                                 headers={"Content-Type": "application/json",
-                                          "Authorization": f"Bearer {key}"})
-    t0 = time.time()
+    return body
+
+
+_PARAM_UNSUPPORTED_WORDS = (
+    "unsupported", "not supported", "does not support", "doesn't support",
+    "unknown", "unrecognized", "unexpected", "invalid", "not permitted",
+    "not allowed", "additional properties", "extra field", "no such",
+    "extra inputs", "unrecognized request argument",
+)
+_GENERIC_UNKNOWN_FIELD_WORDS = (
+    "unknown field", "unknown parameter", "unknown argument",
+    "unrecognized field", "unrecognized parameter",
+    "unrecognized request argument", "unexpected field",
+    "unexpected keyword", "extra fields not permitted", "extra field",
+    "additional properties are not allowed", "additional properties not allowed",
+)
+
+
+def _mentions_unsupported_param(detail, names):
+    lower = (detail or "").lower()
+    mentioned = any(
+        re.search(r"\b" + re.escape(n) + r"\b", lower) for n in names)
+    return mentioned and any(w in lower for w in _PARAM_UNSUPPORTED_WORDS)
+
+
+def _fallback_body_for_400(body, detail):
+    """Return a copy of body with unsupported stream_options/seed removed when
+    an HTTP 400 detail clearly blames one of those optional fields; else None."""
+    lower = (detail or "").lower()
+    new_body = dict(body)
+    changed = False
+    stream_opt_blamed = (
+        _mentions_unsupported_param(lower, ("stream_options", "include_usage"))
+        or any(w in lower for w in _GENERIC_UNKNOWN_FIELD_WORDS))
+    if "stream_options" in new_body and stream_opt_blamed:
+        new_body.pop("stream_options")
+        changed = True
+    if "seed" in new_body and _mentions_unsupported_param(lower, ("seed",)):
+        new_body.pop("seed")
+        changed = True
+    return new_body if changed else None
+
+
+def _content_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        chunks = []
+        for part in value:
+            if isinstance(part, str):
+                chunks.append(part)
+            elif isinstance(part, dict):
+                text = part.get("text")
+                if isinstance(text, str):
+                    chunks.append(text)
+        return "".join(chunks)
+    return str(value)
+
+
+def _normalize_tool_calls(tool_calls):
+    out = []
+    for tc in tool_calls or []:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") or {}
+        if not isinstance(fn, dict):
+            fn = {}
+        args = fn.get("arguments")
+        if isinstance(args, dict):
+            args = json.dumps(args)
+        elif args is None:
+            args = ""
+        elif not isinstance(args, str):
+            args = str(args)
+        name = fn.get("name") or ""
+        out.append({"id": tc.get("id") or "",
+                    "type": tc.get("type") or "function",
+                    "function": {"name": name if isinstance(name, str) else str(name),
+                                 "arguments": args}})
+    return out
+
+
+def _normalize_single_response(obj):
+    """Normalize a non-streaming OpenAI chat completion object; None if the
+    JSON does not have the minimum choices[0].message shape."""
+    if not isinstance(obj, dict):
+        return None
+    choices = obj.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None
+    ch = choices[0]
+    if not isinstance(ch, dict):
+        return None
+    msg = ch.get("message")
+    if not isinstance(msg, dict):
+        return None
+    reasoning = msg.get("reasoning_content")
+    if reasoning is None:
+        reasoning = msg.get("reasoning")
+    usage = obj.get("usage")
+    timings = obj.get("timings")
+    return {
+        "content": _content_text(msg.get("content")),
+        "reasoning": _content_text(reasoning),
+        "usage": usage if isinstance(usage, dict) else {},
+        "timings": timings if isinstance(timings, dict) else {},
+        "tool_calls": _normalize_tool_calls(msg.get("tool_calls")),
+        "finish_reason": ch.get("finish_reason"),
+    }
+
+
+def _snippet(text, limit=200):
+    collapsed = " ".join((text or "").split())
+    return collapsed[:limit]
+
+
+def _parse_nonstream_body(text, base):
+    stripped = (text or "").lstrip("\ufeff").strip()
+    try:
+        obj = json.loads(stripped)
+    except Exception:
+        obj = None
+    norm = _normalize_single_response(obj) if obj is not None else None
+    if norm is None:
+        raise RuntimeError(
+            f"invalid non-stream response from {base}: "
+            f"{_snippet(stripped) or '<empty>'}")
+    return norm
+
+
+def _http_error_detail(e):
+    try:
+        raw = e.read()
+    except Exception:
+        return ""
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", "replace")
+    return str(raw or "")
+
+
+def _response_content_type(resp):
+    headers = getattr(resp, "headers", None)
+    if not headers:
+        return ""
+    for name in ("Content-Type", "content-type"):
+        try:
+            val = headers.get(name)
+        except Exception:
+            val = None
+        if val:
+            return str(val).lower()
+    return ""
+
+
+def call(base, key, model, messages, max_tokens, tools=None, extra=None,
+         stream_for_ttft=True):
+    body = _build_call_body(model, messages, max_tokens, tools=tools,
+                            extra=extra, stream_for_ttft=stream_for_ttft)
+    url = base.rstrip("/") + "/chat/completions"
+    fallback_used = False
+    while True:
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(
+            url, data=data,
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {key}"})
+        t0 = time.time()
+        try:
+            resp = urllib.request.urlopen(req, timeout=REQ_TIMEOUT)
+            break
+        except urllib.error.HTTPError as e:
+            detail = _http_error_detail(e)
+            if e.code == 400 and not fallback_used:
+                fallback = _fallback_body_for_400(
+                    body, detail or str(e.reason or ""))
+                if fallback is not None:
+                    body = fallback
+                    fallback_used = True
+                    continue
+            raise RuntimeError(
+                f"HTTP {e.code} from {base}: {detail[:400] or e.reason}")
     ttft = None
     content, reasoning = [], []
     usage, timings = {}, {}
     calls, finish = {}, None
-    try:
-        resp = urllib.request.urlopen(req, timeout=REQ_TIMEOUT)
-    except urllib.error.HTTPError as e:
-        detail = ""
-        try:
-            detail = e.read().decode("utf-8", "replace")[:400]
-        except Exception:
-            pass
-        raise RuntimeError(f"HTTP {e.code} from {base}: {detail or e.reason}")
     with resp:
-        for raw in resp:
-            line = raw.decode("utf-8", "replace").strip()
+        ctype = _response_content_type(resp)
+        if "application/json" in ctype or "+json" in ctype:
+            raw_body = resp.read()
+            if isinstance(raw_body, bytes):
+                raw_body = raw_body.decode("utf-8", "replace")
+            norm = _parse_nonstream_body(raw_body, base)
+            return {"content": norm["content"], "reasoning": norm["reasoning"],
+                    "usage": norm["usage"], "timings": norm["timings"],
+                    "ttft": None, "total": time.time() - t0,
+                    "tool_calls": norm["tool_calls"],
+                    "finish_reason": norm["finish_reason"]}
+        mode = None  # None = undecided, "sse" or "nonstream"
+        nonstream_lines = []
+
+        def handle_sse_line(line):
+            nonlocal ttft, usage, timings, finish
             if not line.startswith("data:"):
-                continue
+                return
             try:
                 j = json.loads(line[5:].strip())
             except Exception:
-                continue
+                return
+            if not isinstance(j, dict):
+                return
             if j.get("usage"):
                 usage = j["usage"]
             if j.get("timings"):
@@ -268,8 +452,9 @@ def call(base, key, model, messages, max_tokens, tools=None, extra=None,
                     reasoning.append(rc)
                 for tc in (d.get("tool_calls") or []):
                     i = tc.get("index", 0)
-                    e = calls.setdefault(i, {"id": "", "type": "function",
-                                             "function": {"name": "", "arguments": ""}})
+                    e = calls.setdefault(
+                        i, {"id": "", "type": "function",
+                            "function": {"name": "", "arguments": ""}})
                     if tc.get("id"):
                         e["id"] = tc["id"]
                     if tc.get("type"):
@@ -281,6 +466,35 @@ def call(base, key, model, messages, max_tokens, tools=None, extra=None,
                         e["function"]["arguments"] += fn["arguments"]
                 if ch.get("finish_reason"):
                     finish = ch["finish_reason"]
+
+        for raw in resp:
+            line = (raw.decode("utf-8", "replace")
+                    if isinstance(raw, bytes) else str(raw))
+            stripped = line.strip()
+            if mode is None:
+                if not stripped:
+                    continue
+                if stripped.startswith(("data:", ":", "event:", "id:", "retry:")):
+                    mode = "sse"
+                    handle_sse_line(stripped)
+                else:
+                    mode = "nonstream"
+                    nonstream_lines.append(line)
+                continue
+            if mode == "sse":
+                handle_sse_line(stripped)
+            else:
+                nonstream_lines.append(line)
+        if mode == "nonstream":
+            norm = _parse_nonstream_body("".join(nonstream_lines), base)
+            return {"content": norm["content"], "reasoning": norm["reasoning"],
+                    "usage": norm["usage"], "timings": norm["timings"],
+                    "ttft": None, "total": time.time() - t0,
+                    "tool_calls": norm["tool_calls"],
+                    "finish_reason": norm["finish_reason"]}
+        if mode is None:
+            raise RuntimeError(
+                f"invalid non-stream response from {base}: <empty>")
     return {"content": "".join(content), "reasoning": "".join(reasoning),
             "usage": usage, "timings": timings, "ttft": ttft,
             "total": time.time() - t0, "tool_calls": [calls[k] for k in sorted(calls)],
