@@ -45,7 +45,7 @@ via clone-from-VM on NiPoGi.
 | F21 | P2 | `oneshot.py --slug` accepts `..` | done | c494d37 | validate_slug (alnum start, ^[A-Za-z0-9][A-Za-z0-9._-]*$, <=128, no ..) + _safe_result_paths containment for .adhoc spec & results dir; tests/test_oneshot_slug.py 12 tests; 240 total OK |
 | F22 | P2 | Docs drift: README missing swap script/Hy4 comparison, prompt typos | done | 73e3634 | README/config reconciled with F1-F21 (active/history, lock, markers, report, tests, metrics, security); prompt typos fixed (fr-devis, long-context, tool-discipline, veille ref); run_target writes .failed on failure; tests/test_docs.py 8 tests; 248 total OK |
 | F23 | P2 | Sampler/dump_res concurrent list race (minor) | done | 2dd9c7e | Sampler._lock/_record/snapshot; runner.dump_resources uses snapshot + atomic tmp replace; join(15s) before final dump; tests/test_sampler_race.py 6 tests; 254 total OK |
-| F24 | P2 | `/api/tail` whitelist allows `..` within ROOT (guard blocks escape) | todo | — | |
+| F24 | P2 | `/api/tail` whitelist allows `..` within ROOT (guard blocks escape) | done | f60db7c | tail_allowed(): relative canonical segments only (no ..,.,//,\,abs,ctrl), extension whitelist; 403 before _guard; tests/test_tail_whitelist.py 4 tests; 258 total OK |
 | F25 | P1 | Bench status UX: run config visibility (model/endpoint/effort/runs/seed/temp/max_tokens), progress, completion vs stale live, aborted state in dashboard | todo | — | added 2026-12-29 by operator |
 
 ## Notes / open questions
