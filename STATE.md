@@ -22,7 +22,7 @@ via clone-from-VM on NiPoGi.
 
 | ID | Sev | Finding | Status | Commit | Notes |
 |----|-----|---------|--------|--------|-------|
-| F1 | P0 | Workspaces never reset on rerun (`runner.prepare_ws`) → stale deliverables fake passes | in-progress | — | |
+| F1 | P0 | Workspaces never reset on rerun (`runner.prepare_ws`) → stale deliverables fake passes | done | fa4feb6 | prepare_ws validates name/path/symlink, rmtree+recreate, fixtures copied; tests/test_prepare_ws.py 4 tests OK |
 | F2 | P0 | Scenario tool calls lack `turn` → tool-discipline checks vacuous (`no_tool_turn2`, `no_blind_loop`) | todo | — | |
 | F3 | P0 | `exec` sandbox/path escape (relative `..`, `python3 -c`, file://, arbitrary args) | todo | — | |
 | F4 | P0 | Weak / reward-hackable graders (fr-devis norm, blender dims/binding, captcha token in ws, online restraint, pfsense keyword bag, netgear regex) | todo | — | |
