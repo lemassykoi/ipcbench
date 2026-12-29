@@ -23,7 +23,7 @@ via clone-from-VM on NiPoGi.
 | ID | Sev | Finding | Status | Commit | Notes |
 |----|-----|---------|--------|--------|-------|
 | F1 | P0 | Workspaces never reset on rerun (`runner.prepare_ws`) → stale deliverables fake passes | done | fa4feb6 | prepare_ws validates name/path/symlink, rmtree+recreate, fixtures copied; tests/test_prepare_ws.py 4 tests OK |
-| F2 | P0 | Scenario tool calls lack `turn` → tool-discipline checks vacuous (`no_tool_turn2`, `no_blind_loop`) | todo | — | |
+| F2 | P0 | Scenario tool calls lack `turn` → tool-discipline checks vacuous (`no_tool_turn2`, `no_blind_loop`) | done | d796070 | dispatch tags turn (normal+forced), checks use turns with legacy inference from rounds; tests/test_scenario_turns.py 13 tests OK |
 | F3 | P0 | `exec` sandbox/path escape (relative `..`, `python3 -c`, file://, arbitrary args) | todo | — | |
 | F4 | P0 | Weak / reward-hackable graders (fr-devis norm, blender dims/binding, captcha token in ws, online restraint, pfsense keyword bag, netgear regex) | todo | — | |
 | F5 | P0 | Grading version drift: regrade canonical targets after checks change; store checks hash in GRADES | todo | — | baseline checks committed; historical GRADES still from old grader |
