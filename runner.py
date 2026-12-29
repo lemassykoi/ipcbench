@@ -151,7 +151,7 @@ def parse_args(tc):
         return {}
 
 
-def dispatch(toolbox, cfg, calls, name, args):
+def dispatch(toolbox, cfg, calls, name, args, turn=None):
     forced = False
     limit = (cfg.get("fail_tool_after") or {}).get(name)
     if limit is not None:
@@ -161,10 +161,14 @@ def dispatch(toolbox, cfg, calls, name, args):
                    "result": "ERROR: online_search service unavailable (simulated failure).",
                    "error": "forced failure", "forced_error": True,
                    "dt_s": 0, "ts": time.strftime("%F %T")}
+            if turn is not None:
+                rec["turn"] = turn
             toolbox.calls.append(rec)
             calls.append(rec)
             return [{"type": "text", "text": rec["result"]}], rec
     parts, rec = toolbox.dispatch(name, args)
+    if turn is not None:
+        rec["turn"] = turn
     calls.append(rec)
     return parts, rec
 
@@ -222,7 +226,7 @@ def run_scenario(t, key, cfg, prompt, outdir, name, extra):
                     for tc in tcs:
                         fn = tc["function"]["name"]
                         args = parse_args(tc)
-                        parts, _ = dispatch(toolbox, cfg, calls, fn, args)
+                        parts, _ = dispatch(toolbox, cfg, calls, fn, args, turn=ti)
                         msgs.append({"role": "tool", "tool_call_id": tc.get("id", ""),
                                      "name": fn, "content": parts[0]["text"]})
                     continue
