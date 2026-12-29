@@ -9,6 +9,7 @@ import re
 import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -211,6 +212,165 @@ def prepare_ws(outdir, cfg, name):
             os.makedirs(os.path.dirname(d), exist_ok=True)
             shutil.copyfile(s, d)
     return ws
+
+
+def clean_task_artifacts(outdir, task_ids):
+    """Remove stale run artifacts for ``task_ids`` only (F15).
+
+    - Atomically compacts ``metrics.jsonl``: keeps rows belonging to other
+      tasks, drops rows whose ``task`` is selected or whose ``test`` matches
+      ``^<tid>_r\\d+$`` (covers legacy rows without ``task``). Malformed or
+      non-object JSON lines are preserved verbatim; grade.py ignores them.
+    - Deletes ``traces/<tid>_rN.json`` and
+      ``transcripts/<tid>_rN.out.txt`` for selected tasks.
+    - Deletes ``workspaces/<tid>_rN`` for selected tasks (never following
+      symlinks, never touching anything outside ``outdir/workspaces``).
+
+    Other tasks' artifacts, GRADES.json and status.json are left untouched.
+    Returns counters for tests/diagnostics.
+    """
+    stats = {"metrics_rows": 0, "files": 0, "workspaces": 0}
+    ids = sorted({str(t) for t in (task_ids or []) if t})
+    if not ids or not outdir:
+        return stats
+    outdir_abs = os.path.abspath(outdir)
+    outdir_real = os.path.realpath(outdir_abs)
+    tid_alt = "|".join(re.escape(tid) for tid in ids)
+    test_rx = re.compile(r"^(?:%s)_r\d+$" % tid_alt)
+    trace_rx = re.compile(r"^(?:%s)_r\d+\.json$" % tid_alt)
+    transcript_rx = re.compile(r"^(?:%s)_r\d+\.out\.txt$" % tid_alt)
+    ws_rx = re.compile(r"^(?:%s)_r\d+$" % tid_alt)
+    id_set = set(ids)
+
+    def row_selected(row):
+        if not isinstance(row, dict):
+            return False
+        task = row.get("task")
+        if isinstance(task, str) and task in id_set:
+            return True
+        test = row.get("test")
+        return isinstance(test, str) and bool(test_rx.match(test))
+
+    metrics_path = os.path.join(outdir_abs, "metrics.jsonl")
+    if os.path.isfile(metrics_path):
+        with open(metrics_path, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+        kept, removed = [], 0
+        for line in lines:
+            if not line.strip():
+                kept.append(line)
+                continue
+            try:
+                row = json.loads(line)
+            except Exception:
+                kept.append(line)
+                continue
+            if row_selected(row):
+                removed += 1
+            else:
+                kept.append(line)
+        if removed:
+            stats["metrics_rows"] = removed
+            fd, tmp = tempfile.mkstemp(prefix=".metrics.", suffix=".tmp",
+                                       dir=outdir_abs)
+            try:
+                mode = os.stat(metrics_path).st_mode & 0o7777
+                with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                    for line in kept:
+                        if not line.endswith("\n"):
+                            line += "\n"
+                        f.write(line)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.chmod(tmp, mode)
+                os.replace(tmp, metrics_path)
+            except Exception:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+
+    def remove_matching(sub, rx):
+        d = os.path.join(outdir_abs, sub)
+        if os.path.islink(d) or not os.path.isdir(d):
+            return 0
+        d_real = os.path.realpath(d)
+        try:
+            if (os.path.commonpath([outdir_real, d_real]) != outdir_real
+                    or d_real == outdir_real):
+                return 0
+        except ValueError:
+            return 0
+        n = 0
+        try:
+            names = os.listdir(d)
+        except OSError:
+            return 0
+        for name in names:
+            if not rx.match(name):
+                continue
+            p = os.path.join(d, name)
+            if os.path.islink(p):
+                try:
+                    os.unlink(p)
+                    n += 1
+                except OSError:
+                    pass
+                continue
+            if not os.path.isfile(p):
+                continue
+            try:
+                os.unlink(p)
+                n += 1
+            except OSError:
+                pass
+        return n
+
+    stats["files"] += remove_matching("traces", trace_rx)
+    stats["files"] += remove_matching("transcripts", transcript_rx)
+
+    ws_root = os.path.join(outdir_abs, "workspaces")
+    if not os.path.islink(ws_root) and os.path.isdir(ws_root):
+        ws_root_real = os.path.realpath(ws_root)
+        try:
+            ws_safe = (os.path.commonpath([outdir_real, ws_root_real]) == outdir_real
+                       and ws_root_real != outdir_real)
+        except ValueError:
+            ws_safe = False
+        if ws_safe:
+            try:
+                names = os.listdir(ws_root)
+            except OSError:
+                names = []
+            for name in names:
+                if not ws_rx.match(name):
+                    continue
+                p = os.path.join(ws_root, name)
+                if os.path.islink(p):
+                    try:
+                        os.unlink(p)
+                        stats["workspaces"] += 1
+                    except OSError:
+                        pass
+                    continue
+                p_real = os.path.realpath(p)
+                try:
+                    if (os.path.commonpath([ws_root_real, p_real]) != ws_root_real
+                            or p_real == ws_root_real):
+                        continue
+                except ValueError:
+                    continue
+                try:
+                    if os.path.isdir(p):
+                        shutil.rmtree(p)
+                        stats["workspaces"] += 1
+                    elif os.path.isfile(p):
+                        os.unlink(p)
+                        stats["workspaces"] += 1
+                except OSError:
+                    pass
+    return stats
 
 
 def start_server(ws):
@@ -677,6 +837,7 @@ def _main_locked(a, t):
     t["_name"] = a.target
     key = get_key(t)
     outdir = os.path.join(a.out, a.target)
+    clean_task_artifacts(outdir, [cfg["id"] for cfg in tasks])
     for sub in ("transcripts", "traces", "workspaces"):
         os.makedirs(os.path.join(outdir, sub), exist_ok=True)
     rows_path = os.path.join(outdir, "metrics.jsonl")
