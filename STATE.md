@@ -29,7 +29,7 @@ via clone-from-VM on NiPoGi.
 | F5 | P0 | Grading version drift: regrade canonical targets after checks change; store checks hash in GRADES | done | 6f4041d | grade.py adds grader.checks_digest + per-task sha256; 10 canonical targets regraded (shared digest 6024fe7a…), old GRADES backed up outside repo (~/bench/backups/grades-pre-F5-20261229); REPORT.md regenerated; playwright old runs fail fixture_not_in_workspace as expected |
 | F6 | P1 | Single-runner lock non-atomic & bypassable by CLI; add flock | done | 65d42ab | bench_lock.py flock on results/.bench.lock (BENCH_LOCK_PATH override), wired runner/oneshot/run_target.sh via BENCH_LOCK_HELD; tests/test_bench_lock.py 8 tests, 82 total OK |
 | F7 | P1 | `.complete` written even on failure (run_target.sh, oneshot.py) | done | 8084d67 | run_target stops on first failing step, propagates rc, .complete only on all-ok; oneshot clears stale markers, writes .failed, .complete only on success; tests/test_complete_marker.py; 89 tests OK |
-| F8 | P1 | Stale `_live.json` after abort shows phantom live task | todo | — | |
+| F8 | P1 | Stale `_live.json` after abort shows phantom live task | done | 32ecf6d | status.py filters live by pid+runner cmdline+target; abort cleans stale _live.json (cleaned count); runner SIGTERM handler raises SystemExit so finally removes live; tests/test_live_status.py; 96 tests OK |
 | F9 | P1 | `/api/run` on adhoc slug broken (key_env not passed); dead historical targets accepted | todo | — | |
 | F10 | P1 | `/api/oneshot` ignores sample_host; pgx2-nemochonk-64k env not wired via /api/run | todo | — | |
 | F11 | P1 | `reempty.py` no_think retry silent in REPORT; method claims same settings/2 runs always | todo | — | |
