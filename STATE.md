@@ -1,0 +1,56 @@
+# ipcbench remediation — STATE
+
+Started 2026-12-29 from the deep review. Working repo: VM `~/bench/ipcbench`
+(10.0.0.239). Source of truth = this repo; push to GitHub after every finding
+via clone-from-VM on NiPoGi.
+
+## Process
+- One finding at a time, numbered as in the review (F1..F24) + F25 (new, bench status UX).
+- Delegate implementation of ONE finding to a subagent with a detailed brief;
+  subagent reports changes/tests/risks; main agent verifies on the VM, updates
+  this file, commits code + STATE.md, pushes.
+- Constraints: do NOT start any bench run while fixing; do NOT hand-edit `results/`.
+  Bench must be idle before any edit/test on the VM.
+
+## Baseline already committed (2026-12-29)
+- `3098ad5` targets: pgx1-basalt update to model qwen4-35b-a3b-nvfp4 / Basalt v0.10.0
+- `13ed268` checks: accent-fold French grader patterns; broaden tool-discipline failure match
+- `04e1260` report: refresh generated REPORT.md snapshot (2026-12-29)
+- backup engine.py.bak moved out of repo to `~/bench/backups/`
+
+## Checklist
+
+| ID | Sev | Finding | Status | Commit | Notes |
+|----|-----|---------|--------|--------|-------|
+| F1 | P0 | Workspaces never reset on rerun (`runner.prepare_ws`) → stale deliverables fake passes | in-progress | — | |
+| F2 | P0 | Scenario tool calls lack `turn` → tool-discipline checks vacuous (`no_tool_turn2`, `no_blind_loop`) | todo | — | |
+| F3 | P0 | `exec` sandbox/path escape (relative `..`, `python3 -c`, file://, arbitrary args) | todo | — | |
+| F4 | P0 | Weak / reward-hackable graders (fr-devis norm, blender dims/binding, captcha token in ws, online restraint, pfsense keyword bag, netgear regex) | todo | — | |
+| F5 | P0 | Grading version drift: regrade canonical targets after checks change; store checks hash in GRADES | todo | — | baseline checks committed; historical GRADES still from old grader |
+| F6 | P1 | Single-runner lock non-atomic & bypassable by CLI; add flock | todo | — | |
+| F7 | P1 | `.complete` written even on failure (run_target.sh, oneshot.py) | todo | — | |
+| F8 | P1 | Stale `_live.json` after abort shows phantom live task | todo | — | |
+| F9 | P1 | `/api/run` on adhoc slug broken (key_env not passed); dead historical targets accepted | todo | — | |
+| F10 | P1 | `/api/oneshot` ignores sample_host; pgx2-nemochonk-64k env not wired via /api/run | todo | — | |
+| F11 | P1 | `reempty.py` no_think retry silent in REPORT; method claims same settings/2 runs always | todo | — | |
+| F12 | P1 | `report.py` table too wide, mixes adhoc/aborted/1-run experiments | todo | — | |
+| F13 | P1 | `chat()` strip_images mutates history permanently on any transient error | todo | — | |
+| F14 | P1 | Exception path discards partial trace/rounds | todo | — | |
+| F15 | P1 | `grade.py` last-row-wins; stale `_rN` from previous runs pollute verdicts | todo | — | |
+| F16 | P1 | Dashboard XSS/token: localStorage bearer + /media HTML without CSP | todo | — | |
+| F17 | P1 | `decode_tps` mislabeled: scenario/agent uses end-to-end wall incl. tool time | todo | — | |
+| F18 | P1 | No grader test suite | todo | — | |
+| F19 | P2 | Dead historical targets in TARGETS, dead code (calibrate/pad_to/FILLER/OUTPUT_TOKENS), cleanup | todo | — | |
+| F20 | P2 | `engine.call()` SSE-only (non-stream JSON silently empty); nonstandard params | todo | — | |
+| F21 | P2 | `oneshot.py --slug` accepts `..` | todo | — | |
+| F22 | P2 | Docs drift: README missing swap script/Hy4 comparison, prompt typos | todo | — | |
+| F23 | P2 | Sampler/dump_res concurrent list race (minor) | todo | — | |
+| F24 | P2 | `/api/tail` whitelist allows `..` within ROOT (guard blocks escape) | todo | — | |
+| F25 | P1 | Bench status UX: run config visibility (model/endpoint/effort/runs/seed/temp/max_tokens), progress, completion vs stale live, aborted state in dashboard | todo | — | added 2026-12-29 by operator |
+
+## Notes / open questions
+- 2026-12-29 operator asked why 3090-muse results differ across runs despite seed=42/temp=0.
+  Verdict: same 8/8, but trajectories (turns/ctok/tps) differ; deterministic seed does not
+  guarantee bit-identical output across engines/batching/tool/network runs. Surface request
+  config + determinism caveat in run metadata/status/report (tie-in F25/F11/F12).
+- No new benches are to be started during remediation.
