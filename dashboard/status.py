@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "bridges"))
-from engine import (TARGETS, HISTORY, HISTORY_TARGETS, find_target,  # noqa: E402
+from engine import (TARGETS, HISTORY, HISTORY_TARGETS, LABEL, find_target,  # noqa: E402
                     is_runnable_target)
 
 try:
@@ -79,6 +79,11 @@ except Exception:
 
 RUN_TARGET_RE = re.compile(r"^[\w.-]+$")
 SAMPLE_HOST_RE = re.compile(r"[A-Za-z0-9_.-]+")
+
+# Static request defaults sent by engine._build_call_body on every bench call.
+# Shown in /api/status.json config metadata for self-describing runs.
+REQUEST_SEED = 42
+REQUEST_TEMPERATURE = 0.0
 
 
 def check_run_target(target):
@@ -217,7 +222,8 @@ def _rows(d):
 
 
 def _row_output_tps(r):
-    """Display throughput for a metric row: output_tps if present, else decode_tps."""
+    """End-to-end display throughput for a metric row: output_tps if present,
+    else legacy decode_tps."""
     if not isinstance(r, dict):
         return None
     v = r.get("output_tps")
@@ -229,29 +235,372 @@ def _row_output_tps(r):
     return None
 
 
+def _row_decode_tps(r):
+    """(True) pure decode throughput for a metric row (decode only)."""
+    if not isinstance(r, dict):
+        return None
+    v = r.get("decode_tps")
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    return None
+
+
+def _extract_effort(extra, fallback=None):
+    if isinstance(extra, dict):
+        ctk = extra.get("chat_template_kwargs")
+        if isinstance(ctk, dict):
+            v = ctk.get("reasoning_effort")
+            if v not in (None, ""):
+                return str(v)
+        v = extra.get("reasoning_effort")
+        if v not in (None, ""):
+            return str(v)
+    if fallback not in (None, ""):
+        return str(fallback)
+    return "default"
+
+
+def _is_secret_field(name):
+    k = re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_")
+    if k in ("key", "token", "secret", "password", "passwd", "authorization", "headers"):
+        return True
+    if k.endswith(("_key", "_token", "_secret", "_password", "_passwd")) or k.startswith("key_"):
+        return True
+    return any(w in k for w in ("password", "passwd", "secret", "credential",
+                                "api_key", "apikey", "auth_header"))
+
+
+def _sanitize_extra(obj, depth=0):
+    if depth > 3:
+        return None
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if _is_secret_field(k):
+                continue
+            sv = _sanitize_extra(v, depth + 1)
+            if sv is not None:
+                out[str(k)] = sv
+        return out
+    if isinstance(obj, (str, int, float, bool)) or obj is None:
+        if isinstance(obj, str) and len(obj) > 200:
+            return obj[:200] + "…"
+        return obj
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_extra(x, depth + 1) for x in list(obj)[:10]]
+    return str(obj)[:120]
+
+
+def _extra_params_summary(extra):
+    s = _sanitize_extra(extra if isinstance(extra, dict) else {})
+    if not isinstance(s, dict):
+        return {}
+    s = dict(s)
+    s.pop("reasoning_effort", None)
+    ctk = s.get("chat_template_kwargs")
+    if isinstance(ctk, dict):
+        ctk = dict(ctk)
+        ctk.pop("reasoning_effort", None)
+        if ctk:
+            s["chat_template_kwargs"] = ctk
+        else:
+            s.pop("chat_template_kwargs", None)
+    return s
+
+
+def _infer_runs(status, grades, oneshot):
+    if isinstance(oneshot, dict):
+        r = oneshot.get("runs")
+        if isinstance(r, int) and not isinstance(r, bool) and r > 0:
+            return r
+    if isinstance(grades, dict):
+        counts = []
+        for g in (grades.get("tests") or {}).values():
+            if isinstance(g, dict) and isinstance(g.get("runs"), list):
+                counts.append(len(g["runs"]))
+        if counts and max(counts) > 0:
+            return max(counts)
+    if isinstance(status, dict):
+        pt = status.get("plan_total")
+        if isinstance(pt, int) and not isinstance(pt, bool) and pt > 0:
+            n_tasks = 0
+            if isinstance(grades, dict) and isinstance(grades.get("tests"), dict):
+                n_tasks = len(grades["tests"])
+            if not n_tasks and load_tasks:
+                try:
+                    n_tasks = len(load_tasks())
+                except Exception:
+                    n_tasks = 0
+            if n_tasks and pt % n_tasks == 0:
+                return pt // n_tasks
+    return None
+
+
+def _normalize_tasks(oneshot, grades):
+    if isinstance(oneshot, dict) and "tasks" in oneshot:
+        t = oneshot.get("tasks")
+        if t == "all":
+            return "all"
+        if isinstance(t, list):
+            return [str(x) for x in t]
+        if isinstance(t, str):
+            parts = [x for x in re.split(r"[,\s]+", t) if x]
+            if not parts or parts == ["all"]:
+                return "all"
+            return parts
+        if isinstance(t, int) and not isinstance(t, bool):
+            return t
+    if isinstance(grades, dict) and isinstance(grades.get("tests"), dict) and grades["tests"]:
+        return len(grades["tests"])
+    return None
+
+
+def _target_config(name, results_dir, status=None, grades=None, oneshot=None):
+    """Resolve self-describing run config from active/history config or the
+    ad-hoc spec + oneshot.json. Never includes key paths, key env names,
+    key hosts or other secrets."""
+    if name in TARGETS:
+        kind = "active"
+        src = TARGETS[name] if isinstance(TARGETS.get(name), dict) else {}
+    elif name in HISTORY:
+        kind = "history"
+        src = HISTORY[name] if isinstance(HISTORY.get(name), dict) else {}
+    else:
+        kind = "adhoc"
+        src = {}
+    spec = {}
+    if kind == "adhoc":
+        sp = _json_safe(os.path.join(results_dir, ".adhoc", name + ".json"))
+        if isinstance(sp, dict):
+            spec = sp
+    if not isinstance(oneshot, dict):
+        oneshot = _json_safe(os.path.join(results_dir, name, "oneshot.json"))
+    if not isinstance(oneshot, dict):
+        oneshot = {}
+    if kind == "adhoc":
+        base = spec.get("base") or oneshot.get("endpoint")
+        model = spec.get("model") or oneshot.get("model")
+        extra = spec.get("extra") if isinstance(spec.get("extra"), dict) else {}
+        sample_host = spec.get("sample_host") or oneshot.get("sample_host")
+        max_tokens = spec.get("max_tokens")
+        label = oneshot.get("label") or spec.get("label") or name
+        effort_fallback = oneshot.get("effort")
+        max_tokens_source = "adhoc" if max_tokens not in (None, "") else "task default"
+    else:
+        base = src.get("base")
+        model = src.get("model")
+        extra = src.get("extra") if isinstance(src.get("extra"), dict) else {}
+        sample_host = src.get("sample_host")
+        max_tokens = src.get("max_tokens")
+        label = LABEL.get(name) or name
+        effort_fallback = None
+        max_tokens_source = "target" if max_tokens not in (None, "") else "task default"
+    extra = extra if isinstance(extra, dict) else {}
+    try:
+        max_tokens = int(max_tokens) if max_tokens not in (None, "") else None
+    except (TypeError, ValueError):
+        max_tokens = None
+    seed = extra.get("seed", REQUEST_SEED)
+    temp = extra.get("temperature", REQUEST_TEMPERATURE)
+    return {
+        "kind": kind,
+        "label": label,
+        "endpoint": base,
+        "model": model,
+        "effort": _extract_effort(extra, effort_fallback),
+        "max_tokens": max_tokens,
+        "max_tokens_source": max_tokens_source,
+        "sample_host": sample_host,
+        "runs": _infer_runs(status, grades, oneshot),
+        "tasks": _normalize_tasks(oneshot, grades),
+        "seed": seed,
+        "temperature": temp,
+        "extra_params": _extra_params_summary(extra),
+    }
+
+
+def _proc_snapshot():
+    out = []
+    for p in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            with open(p, "rb") as f:
+                c = f.read().decode("utf-8", "replace").replace("\0", " ").strip()
+        except OSError:
+            continue
+        if not c:
+            continue
+        try:
+            pid = int(p.split("/")[2])
+        except (ValueError, IndexError):
+            continue
+        out.append({"pid": pid, "cmd": " ".join(c.split())})
+    return out
+
+
+def _target_procs(target, proc_cmds=None):
+    """Processes currently working on this target: runner/reempty/grade
+    ``--target <name>``, one-shot ``--slug <name>`` or ``run_target.sh <name>``."""
+    procs = proc_cmds if proc_cmds is not None else _proc_snapshot()
+    t = re.escape(str(target))
+    pat_target = re.compile(r"--target(?:=|\s+)['\"]?" + t + r"['\"]?(?:\s|$)")
+    pat_slug = re.compile(r"--slug(?:=|\s+)['\"]?" + t + r"['\"]?(?:\s|$)")
+    pat_script = re.compile(r"run_target\.sh\s+['\"]?" + t + r"['\"]?(?:\s|$)")
+    out = []
+    for x in procs:
+        if isinstance(x, dict):
+            cmd = str(x.get("cmd") or "")
+        else:
+            cmd = str(x or "")
+        hit = False
+        if any(n in cmd for n in ("runner.py", "reempty.py", "grade.py")):
+            hit = bool(pat_target.search(cmd))
+        elif "oneshot.py" in cmd:
+            hit = bool(pat_slug.search(cmd))
+        elif "run_target.sh" in cmd:
+            hit = bool(pat_script.search(cmd))
+        if hit:
+            out.append(x if isinstance(x, dict) else {"pid": None, "cmd": cmd})
+    return out
+
+
+def _target_proc_active(target, proc_cmds=None):
+    return bool(_target_procs(target, proc_cmds=proc_cmds))
+
+
+def _scrub_cmd(cmd, limit=100):
+    s = str(cmd or "")
+    s = re.sub(r"(--[\w-]*(?:key|token|secret|password)[\w-]*)(?:=|\s+)\S+",
+               r"\1=***", s, flags=re.I)
+    return s[:limit]
+
+
+def _run_lifecycle(d, target, status, grades, oneshot, live, proc_cmds=None):
+    """Derive a single unambiguous lifecycle state for a results dir.
+
+    States: running (live _live.json or matching process), failed (.failed
+    marker or oneshot.json failed_step), completed (.complete marker or
+    status ALL DONE + GRADES.json), interrupted (status present, not ALL DONE,
+    no active runner/marker; also stale .complete superseded by a newer
+    non-complete status), idle (no status/GRADES), no_results handled by
+    target_state when the directory does not exist."""
+    now = time.time()
+    status_m = _mtime(os.path.join(d, "status.json"))
+    complete_p = os.path.join(d, ".complete")
+    failed_p = os.path.join(d, ".failed")
+    complete_marker = os.path.isfile(complete_p)
+    failed_marker = os.path.isfile(failed_p)
+    complete_m = _mtime(complete_p)
+    oneshot = oneshot if isinstance(oneshot, dict) else {}
+    oneshot_failed = oneshot.get("failed_step")
+    failed_step = None
+    if failed_marker:
+        fdata = _json_safe(failed_p)
+        if isinstance(fdata, dict) and fdata.get("failed_step"):
+            failed_step = fdata.get("failed_step")
+        else:
+            try:
+                with open(failed_p, errors="replace") as f:
+                    txt = f.read().strip()
+                m = re.search(r"step=([\w-]+)", txt)
+                failed_step = m.group(1) if m else (txt[:80] or "unknown")
+            except OSError:
+                failed_step = "unknown"
+    elif oneshot_failed:
+        failed_step = oneshot_failed
+    status_all_done = isinstance(status, dict) and status.get("current") == "ALL DONE"
+    grades_present = (isinstance(grades, dict) and bool(grades)) or \
+        os.path.isfile(os.path.join(d, "GRADES.json"))
+    started_ts = status.get("started_ts") if isinstance(status, dict) else None
+    if not isinstance(started_ts, (int, float)) or isinstance(started_ts, bool):
+        started_ts = None
+    completed_ts = None
+    if live:
+        first = live[0] if isinstance(live[0], dict) else {}
+        state = "running"
+        detail = (f"live {first.get('name', '?')} r{first.get('round', '?')}"
+                  f"/{first.get('max_rounds', '?')} {first.get('phase', '')}"
+                  f" (pid {first.get('pid', '?')})")
+    else:
+        procs = _target_procs(target, proc_cmds=proc_cmds)
+        if procs:
+            state = "running"
+            p0 = procs[0]
+            detail = f"active process pid {p0.get('pid', '?')}: {_scrub_cmd(p0.get('cmd', ''))}"
+        elif failed_marker or oneshot_failed:
+            state = "failed"
+            detail = f"failed step={failed_step}" if failed_step else "failed marker present"
+        elif complete_marker:
+            stale_marker = (status_m is not None and complete_m is not None
+                            and status_m > complete_m and not status_all_done)
+            if stale_marker:
+                state = "interrupted"
+                detail = ("stale .complete older than interrupted status.json "
+                          f"(current={status.get('current')}, "
+                          f"done={len(status.get('done', []))}/{status.get('plan_total')})")
+            else:
+                state = "completed"
+                detail = "RUN_COMPLETE marker"
+                completed_ts = complete_m
+        elif status_all_done and grades_present:
+            state = "completed"
+            detail = "status ALL DONE + GRADES.json"
+            completed_ts = status_m
+        elif isinstance(status, dict) and status and not status_all_done:
+            state = "interrupted"
+            detail = (f"status current={status.get('current')} "
+                      f"done={len(status.get('done', []))}/{status.get('plan_total')}; "
+                      "no active runner or terminal marker")
+        elif status_all_done:
+            state = "interrupted"
+            detail = "status ALL DONE but GRADES.json missing (grading/report interrupted)"
+        elif grades_present:
+            state = "completed"
+            detail = "GRADES.json present (no status.json)"
+            completed_ts = _mtime(os.path.join(d, "GRADES.json"))
+        else:
+            state = "idle"
+            detail = "no run status/results yet"
+    elapsed_s = None
+    if started_ts is not None:
+        if completed_ts is not None and completed_ts >= started_ts:
+            elapsed_s = round(completed_ts - started_ts)
+        elif state == "running":
+            elapsed_s = round(max(0.0, now - started_ts))
+    return {"state": state, "state_detail": detail, "failed_step": failed_step,
+            "started_ts": started_ts, "completed_ts": completed_ts,
+            "elapsed_s": elapsed_s}
+
+
 def _ipc_tasks(d, grades, rows):
     out = {}
     for name, g in (grades or {}).get("tests", {}).items():
         rr = [r for r in rows if r.get("task") == name and not r.get("error")]
         out[name] = {"verdict": g.get("verdict"),
                      "runs": len(g.get("runs", [])),
-                     "decode_tps": next((v for v in (_row_output_tps(r) for r in reversed(rr))
-                                         if v), None),
+                     "output_tps": next((v for v in (_row_output_tps(r) for r in reversed(rr))
+                                         if v is not None), None),
+                     "decode_tps": next((v for v in (_row_decode_tps(r) for r in reversed(rr))
+                                         if v is not None), None),
                      "turns": next((r.get("turns") for r in reversed(rr)), None),
                      "tools": next((r.get("tool_calls") for r in reversed(rr)), None),
                      "issues": [x for r in g.get("runs", []) for x in r.get("issues", [])][:3]}
     return out
 
 
-def target_state(suite, target):
+def target_state(suite, target, proc_cmds=None):
     s = SUITES[suite]
     d = os.path.join(s["results"], target)
     st = {"suite": suite, "target": target, "exists": os.path.isdir(d),
           "stage_done": {}, "current": None, "progress": None, "eta_s": None,
           "errors": [], "last_error": None, "recent": [], "last_tps": None,
           "verdicts": None, "summary": None, "agency": None, "gpu": None, "ram": None,
-          "tasks": {}, "live": [], "heartbeat_age_s": None, "recency_ts": None}
+          "tasks": {}, "live": [], "heartbeat_age_s": None, "recency_ts": None,
+          "config": None, "state": None, "state_detail": None, "failed_step": None,
+          "started_ts": None, "completed_ts": None, "elapsed_s": None}
     if not st["exists"]:
+        st["state"] = "no_results"
+        st["state_detail"] = "results directory absent"
+        st["config"] = _target_config(target, s["results"])
         return st
     status = _json_safe(os.path.join(d, "status.json"))
     rows = _rows(d)
@@ -268,12 +617,20 @@ def target_state(suite, target):
     st["errors"] = [{"test": r.get("test"), "error": r["error"][:200]} for r in errs[-10:]]
     st["last_error"] = st["errors"][-1] if st["errors"] else None
     st["recent"] = [{"test": r.get("test"), "kind": r.get("kind"), "s": r.get("total_s"),
-                     "decode_tps": r.get("decode_tps"), "ctok": r.get("completion_tokens"),
+                     "output_tps": _row_output_tps(r),
+                     "decode_tps": _row_decode_tps(r),
+                     "prefill_tps": (r.get("prefill_tps") if r.get("prefill_tps") is not None
+                                     else r.get("prefill_tps_est")),
+                     "ctok": r.get("completion_tokens"),
+                     "turns": r.get("turns"), "tools": r.get("tool_calls"),
                      "error": (r.get("error") or "")[:80] or None, "ts": r.get("ts")}
                     for r in rows[-10:]]
     tps = [v for v in (_row_output_tps(r) for r in rows) if v]
     st["last_tps"] = tps[-1] if tps else None
     grades = _json_safe(os.path.join(d, "GRADES.json"))
+    oneshot = _json_safe(os.path.join(d, "oneshot.json"))
+    st["config"] = _target_config(target, s["results"], status=status,
+                                  grades=grades, oneshot=oneshot)
     if grades:
         st["verdicts"] = {k: v.get("verdict") for k, v in grades.get("tests", {}).items()}
         st["summary"] = grades.get("summary")
@@ -311,6 +668,8 @@ def target_state(suite, target):
                             "battery": os.path.isdir(os.path.join(s["dir"], "agentwork", target))}
     refs = [_mtime(p) for p in (os.path.join(d, "status.json"), os.path.join(d, "metrics.jsonl"))]
     st["recency_ts"] = max([x for x in refs if x], default=None)
+    st.update(_run_lifecycle(d, target, status, grades, oneshot, st["live"],
+                             proc_cmds=proc_cmds))
     return st
 
 
@@ -351,19 +710,17 @@ def _suite_targets(s):
 
 
 def build_status():
+    snapshot = _proc_snapshot()
     targets = []
     for suite, s in SUITES.items():
         for t in _suite_targets(s):
-            targets.append(target_state(suite, t))
+            targets.append(target_state(suite, t, proc_cmds=snapshot))
     targets.sort(key=lambda x: x.get("recency_ts") or 0, reverse=True)
     procs = []
-    for p in glob.glob("/proc/[0-9]*/cmdline"):
-        try:
-            c = open(p, "rb").read().decode("utf-8", "replace").replace("\0", " ")
-        except OSError:
-            continue
+    for x in snapshot:
+        c = x["cmd"]
         if any(h in c for h in RUNNING_HINTS) and "status.py" not in c:
-            procs.append({"pid": int(p.split("/")[2]), "cmd": " ".join(c.split())[:160]})
+            procs.append({"pid": x["pid"], "cmd": c[:160]})
     logs = {}
     for base in (ROOT, SUITES["lukesdevlab"]["dir"] if "lukesdevlab" in SUITES else ROOT):
         for f in glob.glob(os.path.join(base, "*.log")) + glob.glob(os.path.join(base, "results", "*", "*.log")):
@@ -388,7 +745,8 @@ def detail_state(suite, target, test=None):
     grades = _json_safe(os.path.join(d, "GRADES.json")) or {}
     g = grades.get("tests", {}).get(test)
     rows = [r for r in _rows(d) if r.get("task") == test or r.get("test", "").startswith(test + "_r")]
-    keep = ("test", "total_s", "ttft_s", "decode_tps", "prefill_tps", "prefill_tps_est",
+    keep = ("test", "task", "total_s", "ttft_s", "output_tps", "decode_tps",
+            "prefill_tps", "prefill_tps_est",
             "completion_tokens", "prompt_tokens", "content_chars", "reasoning_chars",
             "turns", "tool_calls", "error", "ts", "re", "degenerate")
     out["metrics"] = [{k: r.get(k) for k in keep} for r in rows]
@@ -696,24 +1054,30 @@ class Handler(BaseHTTPRequestHandler):
                                         "jobs": joblog_tail()}).encode(), "application/json")
         elif u.path == "/api/engines":
             out, seen = [], set()
+            results_dir = os.path.join(ROOT, "results")
             for n in sorted(set(TARGETS) | set(HISTORY)):
+                cfg = _target_config(n, results_dir)
                 item = {"name": n, "kind": "configured",
-                        "runnable": is_runnable_target(n)}
+                        "runnable": is_runnable_target(n),
+                        "endpoint": cfg.get("endpoint"),
+                        "model": cfg.get("model"),
+                        "effort": cfg.get("effort")}
                 if n in HISTORY_TARGETS:
                     item["history"] = True
                 out.append(item)
                 seen.add(n)
-            ad = os.path.join(ROOT, "results", ".adhoc")
+            ad = os.path.join(results_dir, ".adhoc")
             for f in sorted(os.listdir(ad)) if os.path.isdir(ad) else []:
                 if not f.endswith(".json"):
                     continue
                 n = f[:-5]
                 if n in seen:
                     continue
-                spec = _json_safe(os.path.join(ad, f)) or {}
+                cfg = _target_config(n, results_dir)
                 out.append({"name": n, "kind": "adhoc", "runnable": False,
-                            "endpoint": spec.get("base"),
-                            "model": spec.get("model"), "label": spec.get("label")})
+                            "endpoint": cfg.get("endpoint"),
+                            "model": cfg.get("model"), "label": cfg.get("label"),
+                            "effort": cfg.get("effort")})
                 seen.add(n)
             self._send(200, json.dumps(out).encode(), "application/json")
         elif u.path == "/api/detail":

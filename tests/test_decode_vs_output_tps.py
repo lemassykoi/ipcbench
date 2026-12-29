@@ -361,10 +361,13 @@ class DashboardOutputTpsTest(unittest.TestCase):
                  "decode_tps": 50.0, "output_tps": 7.5, "turns": 2,
                  "tool_calls": 1}]
         tasks = STATUS._ipc_tasks("/nonexistent", grades, rows)
-        self.assertEqual(tasks["task-a"]["decode_tps"], 7.5)
+        # F25: separate end-to-end output_tps from pure decode_tps.
+        self.assertEqual(tasks["task-a"]["output_tps"], 7.5)
+        self.assertEqual(tasks["task-a"]["decode_tps"], 50.0)
         legacy_rows = [{"task": "task-a", "test": "task-a_r1", "error": None,
                         "decode_tps": 50.0, "turns": 2, "tool_calls": 1}]
         legacy = STATUS._ipc_tasks("/nonexistent", grades, legacy_rows)
+        self.assertEqual(legacy["task-a"]["output_tps"], 50.0)
         self.assertEqual(legacy["task-a"]["decode_tps"], 50.0)
 
     def test_target_state_last_tps_prefers_output_tps_with_fallback(self):

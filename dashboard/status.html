@@ -26,6 +26,11 @@ h3 { font-size:14px; margin:10px 0 6px; }
 .badge.done { color:var(--ok); border-color:var(--ok); }
 .badge.run { color:var(--acc); border-color:var(--acc); }
 .badge.stall { color:var(--warn); border-color:var(--warn); }
+.badge.fail { color:var(--bad); border-color:var(--bad); }
+.badge.int { color:var(--warn); border-color:var(--warn); }
+.badge.idle { color:var(--dim); border-color:var(--dim); }
+.cfgline { margin-top:3px; overflow-wrap:anywhere; }
+.errline.short { margin-top:3px; }
 .chips { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
 .chip { font-size:12px; padding:3px 8px; border-radius:10px; background:#21262d; cursor:pointer; border:1px solid var(--bd); }
 .chip.pass { border-color:var(--ok); color:var(--ok); }
@@ -109,6 +114,11 @@ input:focus, select:focus { outline:none; border-color:var(--acc); }
 const esc = s => (s ?? "").toString().replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const jsStr = s => esc(JSON.stringify(String(s ?? "")));
 const fmtA = s => s == null ? "—" : s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s/60)}m ago` : `${Math.round(s/3600)}h ago`;
+const fmtDur = s => s == null ? "—" : s < 90 ? `${Math.round(s)}s` : s < 5400 ? `${Math.round(s/60)}m` : `${(s/3600).toFixed(1)}h`;
+const fmtTs = ts => ts == null ? "—" : new Date(Number(ts) * 1000).toLocaleString();
+const trunc = (s, n) => { s = String(s ?? ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+const tpsOut = r => (r && r.output_tps != null) ? r.output_tps : (r ? r.decode_tps : null);
+const fmtTasks = v => Array.isArray(v) ? v.join(",") : (v == null ? "—" : String(v));
 let DATA = null;
 const CATEGORIES = {
   ipcbench: {label:"ipc's", cls:"ipc", desc:"IPC real-work suite — French deliverables, office artifacts, infra, tool use, long context."},
@@ -127,12 +137,21 @@ function setHTML(id, html) {
   el.innerHTML = html;
   el.querySelectorAll("details[data-key]").forEach(d => { if (d.dataset.key in open) d.open = open[d.dataset.key]; });
 }
-const badge = t => {
+const STATE_CLASS = {running:"run", completed:"done", failed:"fail", interrupted:"int",
+                     stale:"stall", idle:"idle", no_results:"idle"};
+const stateOf = t => {
+  if (t.state) return t.state;
   const p = t.progress || {};
-  if (p.all_done) return '<span class="badge done">ALL DONE</span>';
-  if (t.heartbeat_age_s != null && t.heartbeat_age_s < 600) return '<span class="badge run">RUNNING</span>';
-  if (p.done) return '<span class="badge stall">IDLE</span>';
-  return '<span class="badge">NO DATA</span>';
+  if (p.all_done) return "completed";
+  if (t.heartbeat_age_s != null && t.heartbeat_age_s < 600) return "running";
+  if (p.done) return "idle";
+  return "no_results";
+};
+const badge = t => {
+  const st = stateOf(t);
+  const cls = STATE_CLASS[st] || "stall";
+  const label = st === "no_results" ? "NO DATA" : String(st).replace(/_/g, " ").toUpperCase();
+  return `<span class="badge ${cls}" title="${esc(t.state_detail || "")}">${esc(label)}</span>`;
 };
 function chip(t, name, verdict, prefix) {
   const cls = verdict === true || verdict === "pass" ? "pass" : verdict === false || verdict === "fail" ? "fail" : verdict ? "partial" : "";
@@ -143,6 +162,7 @@ function chip(t, name, verdict, prefix) {
 function visibleTargets(suite) {
   return (DATA.targets||[]).filter(t => t.suite === suite &&
     (suite !== 'ipcbench' || (t.progress && t.progress.done > 0) ||
+     t.current || (t.state && t.state !== 'idle' && t.state !== 'no_results') ||
      (t.recent||[]).length > 0 || (t.live||[]).length > 0));
 }
 function selectSuite(s) {
@@ -157,20 +177,40 @@ function renderTabs() {
   setHTML('tabs', tabs);
   setHTML('catnote', esc(cat(activeSuite).desc) + ' <b>Different tests — scores are not comparable.</b>');
 }
+function cfgSummary(t) {
+  const c = t.config || {};
+  const parts = [];
+  if (c.kind === "adhoc" && c.label) parts.push(trunc(c.label, 64));
+  if (c.model) parts.push(c.model);
+  if (c.effort) parts.push(`effort ${c.effort}`);
+  if (c.endpoint) parts.push(trunc(String(c.endpoint).replace(/^https?:\/\//, ""), 42));
+  if (c.runs != null) parts.push(`${c.runs} runs`);
+  if (c.max_tokens != null) parts.push(`max ${c.max_tokens}`);
+  else if (c.max_tokens_source) parts.push("max task default");
+  return parts.join(" · ");
+}
 function row(t) {
   const p = t.progress || {done:0,total:1};
   const s = t.summary;
   const counts = s ? `<b class="oktx">✅${esc(s.pass)}</b> <b class="warntx">⚠️${esc(s.partial)}</b> <b class="badtx">❌${esc(s.fail)}</b>` : "—";
   const tasks = Object.entries(t.tasks || {});
   const pct = p.total ? Math.round(100 * Number(p.done) / Number(p.total)) : 0;
+  const c = t.config || {};
+  const cfg = cfgSummary(t);
+  const st = stateOf(t);
+  const el = t.elapsed_s != null ? ` · elapsed ${fmtDur(t.elapsed_s)}` : "";
+  const lastErr = t.last_error ? ((t.last_error.test ? t.last_error.test + ": " : "") + (t.last_error.error || "")) : "";
+  const fail = (st === "failed" || st === "interrupted") ? `<div class="rline sub mono errline short">${esc([t.failed_step ? "failed_step=" + t.failed_step : "", t.state_detail || "", lastErr].filter(Boolean).join(" · ").slice(0, 260))}</div>` : "";
   return `<div class="row" id="row-${esc(t.suite)}-${esc(t.target)}" onclick="location.hash=${jsStr('#/t/' + t.suite + '/' + t.target)}">
    <div class="rline"><span class="rname">${esc(t.target)}</span><span class="suite ${cat(t.suite).cls}">${esc(cat(t.suite).label)}</span>${badge(t)}
     <span class="rstat"><div class="bar"><div style="width:${Number.isFinite(pct) ? pct : 0}%"></div><span>${esc(p.done)}/${esc(p.total)}</span></div></span>
     <span class="stages">${Object.entries(t.stage_done||{}).map(([k,v])=>`<span class="stage ${v?'on':''}">${v?'✓':'–'} ${esc(k)}</span>`).join("")}</span>
-    <span class="rnum">dec <b>${esc(t.last_tps ?? "—")}</b> tok/s</span><span class="rnum">${counts}</span>
+    <span class="rnum">out <b>${esc(t.last_tps ?? "—")}</b> t/s</span><span class="rnum">${counts}</span>
     ${(t.recent||[]).length ? `<span class="recent">last: ${esc(t.recent[t.recent.length-1].test || "—")}</span>` : ""}
     ${t.agency ? `<span class="rnum">agency <b>${esc(t.agency.score)}</b></span>` : ""}
-   </div><div class="rline sub mono">${esc(t.current ?? "—")} · hb ${fmtA(t.heartbeat_age_s)}</div>
+   </div><div class="rline sub mono">${esc(t.current ?? "—")} · ${esc(t.state_detail || "—")} · hb ${fmtA(t.heartbeat_age_s)}${el}</div>
+   ${cfg ? `<div class="rline sub mono cfgline">${esc(cfg)}${c.seed != null ? ` · seed ${esc(c.seed)} · temp ${esc(c.temperature)}` : ""}</div>` : ""}
+   ${fail}
    <div class="chips">${tasks.map(([n,v]) => chip(t,n,v.verdict)).join("")}
     ${Object.entries(t.verdicts||{}).filter(([n])=>!tasks.length).map(([n,v])=>chip(t,n,v)).join("")}
     ${(t.live||[]).map(l=>`<span class="chip live">▶ ${esc(l.name)} r${esc(l.round)}</span>`).join("")}
@@ -178,13 +218,42 @@ function row(t) {
 }
 function renderTargetDetail(t) {
   const p = t.progress||{};
-   return `<h2><a class="closex" href="#" onclick="location.hash='';return false">✕ close</a> ${esc(cat(t.suite).label)} / ${esc(t.target)} ${badge(t)}</h2>
-   <div class="kv"><b>progress</b><span>${esc(p.done)}/${esc(p.total)} · ${esc(t.current||"—")}</span>
+  const c = t.config||{};
+  const kv = (k, v, cls) => `<b>${esc(k)}</b><span class="${cls||""}">${esc(v ?? "—")}</span>`;
+  const extra = (c.extra_params && Object.keys(c.extra_params).length) ? JSON.stringify(c.extra_params) : null;
+  const recentRows = (t.recent||[]).map(r=>`<tr><td class="mono">${esc(r.test)}</td><td>${esc(r.s??"—")}</td><td>${esc(tpsOut(r)??"—")}</td><td>${esc(r.decode_tps??"—")}</td><td>${esc(r.prefill_tps??"—")}</td><td>${esc(r.ctok??"—")}</td><td>${esc(r.turns??"—")}</td><td>${esc(r.tools??"—")}</td><td class="sub">${esc(r.ts||"")}</td></tr>`).join("");
+  return `<h2><a class="closex" href="#" onclick="location.hash='';return false">✕ close</a> ${esc(cat(t.suite).label)} / ${esc(t.target)} ${badge(t)}</h2>
+   <h3>lifecycle</h3>
+   <div class="kv">
+    <b>state</b><span>${badge(t)} ${esc(t.state_detail||"")}</span>
+    <b>failed_step</b><span class="${t.failed_step ? "errline" : ""}">${esc(t.failed_step || "—")}</span>
+    ${kv("progress", `${p.done??"—"}/${p.total??"—"} · ${t.current||"—"}`)}
+    ${kv("started", fmtTs(t.started_ts))}
+    ${kv("completed", fmtTs(t.completed_ts))}
+    ${kv("elapsed", fmtDur(t.elapsed_s))}
+    ${kv("heartbeat", fmtA(t.heartbeat_age_s))}
     <b>summary</b><span>${t.summary ? esc(JSON.stringify(t.summary)) : "not graded"}</span>
-    <b>errors</b><span class="errline">${(t.errors||[]).map(e=>`${esc(e.test)}: ${esc(e.error)}`).join("<br>") || "none"}</span></div>
+    <b>errors</b><span class="errline">${(t.errors||[]).map(e=>`${esc(e.test)}: ${esc(e.error)}`).join("<br>") || "none"}</span>
+   </div>
+   <h3>config</h3>
+   <div class="kv">
+    ${kv("label", c.label)}
+    ${kv("kind", c.kind)}
+    ${kv("endpoint", c.endpoint)}
+    ${kv("model", c.model)}
+    ${kv("effort", c.effort)}
+    ${kv("max_tokens", c.max_tokens != null ? c.max_tokens : (c.max_tokens_source || "task default"))}
+    ${kv("runs", c.runs != null ? c.runs : "—")}
+    ${kv("tasks", fmtTasks(c.tasks))}
+    ${kv("sample_host", c.sample_host || "—")}
+    ${kv("seed", c.seed)}
+    ${kv("temperature", c.temperature)}
+    ${extra != null ? kv("extra params", extra) : ""}
+   </div>
+   <div class="sub">seed=42 / temperature=0.0 are sent on every request; greedy decoding is not guaranteed bit-reproducible across engines, batching, tool calls or network timing.</div>
    <details open><summary>tasks</summary><div class="chips">${Object.entries(t.tasks||{}).map(([n,v])=>chip(t,n,v.verdict)).join("")}</div></details>
-   <details><summary>recent metric rows</summary><table><tr><th>test</th><th>s</th><th>dec t/s</th><th>out tok</th><th>when</th></tr>
-    ${(t.recent||[]).map(r=>`<tr><td class="mono">${esc(r.test)}</td><td>${esc(r.s??"—")}</td><td>${esc(r.decode_tps??"—")}</td><td>${esc(r.ctok??"—")}</td><td class="sub">${esc(r.ts||"")}</td></tr>`).join("")}</table></details>`;
+   <details><summary>recent metric rows</summary><table><tr><th>run</th><th>total s</th><th>out t/s</th><th>dec t/s</th><th>prefill</th><th>completion tokens</th><th>turns</th><th>tools</th><th>when</th></tr>
+    ${recentRows}</table></details>`;
 }
 async function renderTestDetail(suite, target, test) {
   const r = await fetch(`/api/detail?suite=${encodeURIComponent(suite)}&target=${encodeURIComponent(target)}&test=${encodeURIComponent(test)}`);
@@ -192,9 +261,9 @@ async function renderTestDetail(suite, target, test) {
   if (d.error) { setHTML("detail", `<h2>${esc(d.error)}</h2>`); return; }
   const runs = (d.runs||[]).map(x => `<div class="kv"><b>${esc(x.run)}</b><span>${x.pass===true?'<span class="oktx">PASS</span>':x.pass===false?'<span class="badtx">FAIL</span>':'—'}
     ${(x.issues||[]).map(i=>`<div class="errline">· ${esc(i)}</div>`).join("")}
-    ${x.decode_tps!=null?`<span class="sub">${esc(x.decode_tps)} t/s · ${esc(x.turns)} rounds · ${esc(x.tool_calls)} tools</span>`:""}</span></div>`).join("");
-  const metrics = `<details open><summary>metric rows</summary><table><tr><th>run</th><th>s</th><th>dec t/s</th><th>pre t/s</th><th>out tok</th><th>turns</th><th>tools</th></tr>
-    ${(d.metrics||[]).map(m=>`<tr><td class="mono">${esc(m.test)}</td><td>${esc(m.total_s??"—")}</td><td>${esc(m.decode_tps??"—")}</td><td>${esc(m.prefill_tps??m.prefill_tps_est??"—")}</td><td>${esc(m.completion_tokens??"—")}</td><td>${esc(m.turns??"—")}</td><td>${esc(m.tool_calls??"—")}</td></tr>`).join("")}</table></details>`;
+    ${(x.output_tps!=null||x.decode_tps!=null)?`<span class="sub">out ${esc(tpsOut(x)??"—")} t/s · dec ${esc(x.decode_tps??"—")} t/s · ${esc(x.turns)} rounds · ${esc(x.tool_calls)} tools</span>`:""}</span></div>`).join("");
+  const metrics = `<details open><summary>metric rows</summary><table><tr><th>run</th><th>total s</th><th>out t/s</th><th>dec t/s</th><th>pre t/s</th><th>completion tokens</th><th>turns</th><th>tools</th></tr>
+    ${(d.metrics||[]).map(m=>`<tr><td class="mono">${esc(m.test)}</td><td>${esc(m.total_s??"—")}</td><td>${esc(tpsOut(m)??"—")}</td><td>${esc(m.decode_tps??"—")}</td><td>${esc(m.prefill_tps??m.prefill_tps_est??"—")}</td><td>${esc(m.completion_tokens??"—")}</td><td>${esc(m.turns??"—")}</td><td>${esc(m.tool_calls??"—")}</td></tr>`).join("")}</table></details>`;
   let traces = "";
   for (const rt of (d.runs_trace||[])) {
     const rounds = (rt.trace.rounds||[]).map(rr => {
