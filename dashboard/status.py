@@ -33,6 +33,11 @@ except Exception:
     load_tasks = None
 
 TAIL_WHITELIST = re.compile(r"^[\w./-]+\.(log|nohup|txt|jsonl|json)$")
+CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+       "script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; "
+       "base-uri 'none'; frame-ancestors 'none'")
+MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+               ".webp": "image/webp", ".gif": "image/gif"}
 RUNNING_HINTS = ("runner.py", "agentrun.py", "agency.py", "reempty.py", "grade.py", "status.py")
 SUITES = {
     "ipcbench": {"dir": ROOT, "results": os.path.join(ROOT, "results"),
@@ -450,6 +455,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        if ctype.startswith("text/html"):
+            self.send_header("Content-Security-Policy", CSP)
         self.end_headers()
         self.wfile.write(body)
 
@@ -693,13 +703,11 @@ class Handler(BaseHTTPRequestHandler):
             real = self._guard(rel)
             if not real:
                 return
-            ctype = {".png": "image/png", ".jpg": "image/jpeg", ".html": "text/html",
-                     ".txt": "text/plain", ".json": "application/json", ".glb": "model/gltf-binary"}
-            ext = os.path.splitext(real)[1]
-            if ext not in ctype or not os.path.isfile(real):
+            ext = os.path.splitext(real)[1].lower()
+            if ext not in MEDIA_TYPES or not os.path.isfile(real):
                 self._send(404, b"not found", "text/plain")
                 return
-            self._send(200, open(real, "rb").read(), ctype[ext])
+            self._send(200, open(real, "rb").read(), MEDIA_TYPES[ext])
         else:
             self._send(404, b"not found", "text/plain")
 
