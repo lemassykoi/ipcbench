@@ -44,7 +44,7 @@ via clone-from-VM on NiPoGi.
 | F20 | P2 | `engine.call()` SSE-only (non-stream JSON silently empty); nonstandard params | done | ada0f09 | non-stream JSON normalized (content/reasoning/tool_calls/usage/finish, ttft None) + clear RuntimeError on invalid body; default body drops top_k/min_p/repetition_penalty (extra can re-add), 400 fallback drops stream_options/seed if unsupported; tests/test_engine_call_compat.py 11 tests; 228 total OK |
 | F21 | P2 | `oneshot.py --slug` accepts `..` | done | c494d37 | validate_slug (alnum start, ^[A-Za-z0-9][A-Za-z0-9._-]*$, <=128, no ..) + _safe_result_paths containment for .adhoc spec & results dir; tests/test_oneshot_slug.py 12 tests; 240 total OK |
 | F22 | P2 | Docs drift: README missing swap script/Hy4 comparison, prompt typos | done | 73e3634 | README/config reconciled with F1-F21 (active/history, lock, markers, report, tests, metrics, security); prompt typos fixed (fr-devis, long-context, tool-discipline, veille ref); run_target writes .failed on failure; tests/test_docs.py 8 tests; 248 total OK |
-| F23 | P2 | Sampler/dump_res concurrent list race (minor) | todo | — | |
+| F23 | P2 | Sampler/dump_res concurrent list race (minor) | done | 2dd9c7e | Sampler._lock/_record/snapshot; runner.dump_resources uses snapshot + atomic tmp replace; join(15s) before final dump; tests/test_sampler_race.py 6 tests; 254 total OK |
 | F24 | P2 | `/api/tail` whitelist allows `..` within ROOT (guard blocks escape) | todo | — | |
 | F25 | P1 | Bench status UX: run config visibility (model/endpoint/effort/runs/seed/temp/max_tokens), progress, completion vs stale live, aborted state in dashboard | todo | — | added 2026-12-29 by operator |
 
