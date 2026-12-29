@@ -1,4 +1,4 @@
-Tu finds ci-dessous un journal de 3000 lignes mêlant filterlog pfSense et
+Tu trouveras ci-dessous un journal de 3000 lignes mêlant filterlog pfSense et
 événements fail2ban. Une seule ligne correspond à l'événement suivant :
 
 « le 2026-11-19 à 04:02, un hôte venu d'un pays AUTORISÉ a été banni par le jail

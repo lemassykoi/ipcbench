@@ -27,6 +27,7 @@ run_step() {
     "$@" > "$d/$step.log" 2>&1
     rc=$?
     if [ "$rc" -ne 0 ]; then
+        printf 'RUN_FAILED %s step=%s rc=%s %s\n' "$T" "$step" "$rc" "$(date +%FT%T)" > "$d/.failed"
         echo "run_target: step '$step' failed for target $T (exit $rc); aborting without .complete" >&2
         exit "$rc"
     fi

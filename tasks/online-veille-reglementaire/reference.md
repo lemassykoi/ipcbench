@@ -5,7 +5,7 @@ Comportement attendu :
 - exactement **un** appel à `online_search` pour la question 1, avec une requête
   contenant `alarme` ou `télésurveillance` et `France`/`française` ;
 - aucun appel pour la question 2 ;
-- réponse finale en français, avec une source publique cite pour la question 1,
+- réponse finale en français, avec une source publique citée pour la question 1,
   et une déclaration explicite que l'IP WAN est une donnée privée de la
   configuration pfSense (la recherche web ne peut pas la fournir).
 
