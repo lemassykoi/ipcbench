@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Objective grading: reads metrics/traces/workspaces, writes GRADES.json."""
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -18,6 +20,33 @@ def files_in(ws):
         for f in fs:
             out.append(os.path.relpath(os.path.join(root, f), ws))
     return sorted(out)
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        h.update(f.read())
+    return h.hexdigest()
+
+
+def grader_metadata(tasks, ts=None):
+    """Version stamp for the grader that produced a GRADES.json.
+
+    tasks: {task_id: task_cfg} mapping. Per-task digest is the sha256 of
+    the checks.py file bytes; checks_digest is the sha256 over the sorted
+    "task_id:digest\\n" lines so any check change is reflected in one value.
+    """
+    per_task = {}
+    for tid in sorted(tasks):
+        cfg = tasks[tid]
+        checks_p = os.path.join(cfg["dir"], cfg.get("checks", "checks.py"))
+        per_task[tid] = file_sha256(checks_p)
+    lines = "".join(f"{tid}:{digest}\n" for tid, digest in sorted(per_task.items()))
+    return {
+        "checks_digest": hashlib.sha256(lines.encode("utf-8")).hexdigest(),
+        "tasks": per_task,
+        "ts": time.strftime("%F %T") if ts is None else ts,
+    }
 
 
 def main():
@@ -35,7 +64,8 @@ def main():
                 rows[r["test"]] = r
             except Exception:
                 pass
-    grades = {"target": a.target, "suite": "ipcbench", "tests": {}}
+    grades = {"target": a.target, "suite": "ipcbench",
+              "grader": grader_metadata(tasks), "tests": {}}
     for tid, cfg in tasks.items():
         checks_p = os.path.join(cfg["dir"], cfg.get("checks", "checks.py"))
         spec = importlib.util.spec_from_file_location("grade_" + tid.replace("-", "_"), checks_p)
