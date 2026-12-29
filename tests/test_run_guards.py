@@ -31,13 +31,16 @@ EXPECTED_HISTORY = {
     "4070", "3090", "gb10", "pgx1", "pgx-tp2", "pair-tf", "pair-qwen",
     "pair-hy4", "pair-glm53", "3090-v31-yarn524k",
 }
-ACTIVE_TARGETS = sorted(set(engine.TARGETS) - EXPECTED_HISTORY)
+ACTIVE_TARGETS = sorted(engine.TARGETS)
 
 
 class EngineHistoryTargetTest(unittest.TestCase):
     def test_history_targets_contents(self):
         self.assertEqual(engine.HISTORY_TARGETS, EXPECTED_HISTORY)
-        self.assertTrue(engine.HISTORY_TARGETS <= set(engine.TARGETS))
+        self.assertEqual(set(engine.HISTORY), EXPECTED_HISTORY)
+        self.assertTrue(set(engine.TARGETS).isdisjoint(EXPECTED_HISTORY))
+        for name in EXPECTED_HISTORY:
+            self.assertIsNone(engine.find_target(name), name)
 
     def test_is_runnable_target(self):
         self.assertTrue(ACTIVE_TARGETS)

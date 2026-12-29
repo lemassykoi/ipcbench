@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Engine layer for ipcbench: targets, streaming chat calls, calibration, resource sampling."""
+"""Engine layer for ipcbench: target definitions (active + historical),
+streaming chat calls, resource sampling."""
 import json
 import os
 import re
@@ -9,45 +10,11 @@ import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CALIB_PATH = os.path.join(HERE, "calib.json")
-OUTPUT_TOKENS = 32768
 REQ_TIMEOUT = 5400
 RETRIES = 2
-FILLER = "The quick brown fox jumps over the lazy dog while the sun sets behind the quiet hill. "
 
 TARGETS = {
-    "4070": dict(base="http://10.0.0.49:8013/v1", key_host="10.0.0.49",
-                 key_path="~/.config/strata/api-key-local", model="qwen3.8-flash-next-iq2_xs"),
-    "3090": dict(base="http://10.0.0.51:8013/v1", key_host="10.0.0.51",
-                 key_path="~/.config/strata/api-key", model="qwen3.8-flash-next-unsloth-ud-iq4_xs",
-                 extra={"reasoning_effort": "high"}),
-    "gb10": dict(base="http://10.0.0.126:30001/v1", key_host=None,
-                 key_path=os.path.expanduser("~/.config/qwen38/api-key"), model="qwen3.8-flash-next",
-                 extra={"chat_template_kwargs": {"reasoning_effort": "xhigh"}}),
-    "pgx1": dict(base="http://10.0.0.126:11474/v1", key_host=None,
-                 key_path=os.path.expanduser("~/.config/qwen38/api-key"), model="qwen3.8-flash-next",
-                 extra={"chat_template_kwargs": {"reasoning_effort": "xhigh"}}, sample_host="10.0.0.126"),
-    "pgx-tp2": dict(base="http://10.0.0.126:11474/v1", key_host=None,
-                    key_path=os.path.expanduser("~/.config/qwen38/api-key"), model="qwen3.8-flash-next",
-                    extra={"chat_template_kwargs": {"reasoning_effort": "xhigh"}}, sample_host="10.0.0.126"),
-    "pair-tf": dict(base="http://10.0.0.193:8020/v1", key_host=None,
-                    key_path=os.path.expanduser("~/.config/pair/api-key"), model="glm-5.3-flash",
-                    extra={"chat_template_kwargs": {"reasoning_effort": "xhigh"}}, sample_host="10.0.0.193"),
-    "pair-qwen": dict(base="http://10.0.0.193:8020/v1", key_host=None,
-                      key_path=os.path.expanduser("~/.config/pair/api-key"), model="qwen3.8-flash-next",
-                      extra={"chat_template_kwargs": {"reasoning_effort": "xhigh"}}, sample_host="10.0.0.193"),
-    "pair-hy4": dict(base="http://10.0.0.193:8091/v1", key_host=None,
-                     key_path=os.path.expanduser("~/.config/pair/api-key"), model="hy4-flash",
-                     extra={"chat_template_kwargs": {"reasoning_effort": "high"}}, sample_host="10.0.0.193"),
-    "pair-glm53": dict(base="http://10.0.0.193:8000/v1", key_host=None,
-                       key_path=os.path.expanduser("~/.config/pair/api-key"),
-                       model="nvidia/GLM-5.3-Flash-FP4-Local",
-                       extra={"chat_template_kwargs": {"reasoning_effort": "high"}}, sample_host="10.0.0.193"),
-    "3090-v31-yarn524k": dict(base="http://10.0.0.51:8013/v1", key_host="10.0.0.51",
-                              key_path="~/.config/strata/api-key",
-                              model="qwen3.8-flash-next-unsloth-ud-iq4_xs",
-                              extra={"reasoning_effort": "high"}),
-    # --- fleet dailies behind coreme-llm-proxy (2026-12-07/08).
+    # --- active fleet lanes behind ipc-llm-proxy (2026-12-07/08).
     # Client key = bench identity (~/.config/opencode/keys/bench). /v1/models is an
     # open passthrough (200 keyless is correct); auth-test on /v1/chat/completions.
     "pgx1-qwen4-vllm": dict(base="http://10.0.0.126:11474/v1", key_host=None,
@@ -99,12 +66,42 @@ TARGETS = {
                    sample_host="10.0.0.193", max_tokens=65536),
 }
 
-# Dead historical target configs kept in TARGETS for the results history (F19
-# will clean them up). They must never be triggerable via /api/run or runner.py.
-HISTORY_TARGETS = {
-    "4070", "3090", "gb10", "pgx1", "pgx-tp2", "pair-tf", "pair-qwen",
-    "pair-hy4", "pair-glm53", "3090-v31-yarn524k",
+# Retired historical target configs kept only for the results history. They
+# must never be triggerable via /api/run or runner.py (see HISTORY_TARGETS).
+HISTORY = {
+    "4070": dict(base="http://10.0.0.49:8013/v1", key_host="10.0.0.49",
+                 key_path="~/.config/strata/api-key-local", model="qwen3.8-flash-next-iq2_xs"),
+    "3090": dict(base="http://10.0.0.51:8013/v1", key_host="10.0.0.51",
+                 key_path="~/.config/strata/api-key", model="qwen3.8-flash-next-unsloth-ud-iq4_xs",
+                 extra={"reasoning_effort": "high"}),
+    "gb10": dict(base="http://10.0.0.126:30001/v1", key_host=None,
+                 key_path=os.path.expanduser("~/.config/qwen38/api-key"), model="qwen3.8-flash-next",
+                 extra={"chat_template_kwargs": {"reasoning_effort": "xhigh"}}),
+    "pgx1": dict(base="http://10.0.0.126:11474/v1", key_host=None,
+                 key_path=os.path.expanduser("~/.config/qwen38/api-key"), model="qwen3.8-flash-next",
+                 extra={"chat_template_kwargs": {"reasoning_effort": "xhigh"}}, sample_host="10.0.0.126"),
+    "pgx-tp2": dict(base="http://10.0.0.126:11474/v1", key_host=None,
+                    key_path=os.path.expanduser("~/.config/qwen38/api-key"), model="qwen3.8-flash-next",
+                    extra={"chat_template_kwargs": {"reasoning_effort": "xhigh"}}, sample_host="10.0.0.126"),
+    "pair-tf": dict(base="http://10.0.0.193:8020/v1", key_host=None,
+                    key_path=os.path.expanduser("~/.config/pair/api-key"), model="glm-5.3-flash",
+                    extra={"chat_template_kwargs": {"reasoning_effort": "xhigh"}}, sample_host="10.0.0.193"),
+    "pair-qwen": dict(base="http://10.0.0.193:8020/v1", key_host=None,
+                      key_path=os.path.expanduser("~/.config/pair/api-key"), model="qwen3.8-flash-next",
+                      extra={"chat_template_kwargs": {"reasoning_effort": "xhigh"}}, sample_host="10.0.0.193"),
+    "pair-hy4": dict(base="http://10.0.0.193:8091/v1", key_host=None,
+                     key_path=os.path.expanduser("~/.config/pair/api-key"), model="hy4-flash",
+                     extra={"chat_template_kwargs": {"reasoning_effort": "high"}}, sample_host="10.0.0.193"),
+    "pair-glm53": dict(base="http://10.0.0.193:8000/v1", key_host=None,
+                       key_path=os.path.expanduser("~/.config/pair/api-key"),
+                       model="nvidia/GLM-5.3-Flash-FP4-Local",
+                       extra={"chat_template_kwargs": {"reasoning_effort": "high"}}, sample_host="10.0.0.193"),
+    "3090-v31-yarn524k": dict(base="http://10.0.0.51:8013/v1", key_host="10.0.0.51",
+                              key_path="~/.config/strata/api-key",
+                              model="qwen3.8-flash-next-unsloth-ud-iq4_xs",
+                              extra={"reasoning_effort": "high"}),
 }
+HISTORY_TARGETS = set(HISTORY)
 
 
 def is_runnable_target(name):
@@ -142,7 +139,10 @@ def adhoc_path(name):
 
 
 def find_target(name):
-    """Configured TARGETS entry, or an ad-hoc one-shot spec; None if unknown."""
+    """Active configured TARGETS entry, or an ad-hoc one-shot spec; None if
+    unknown or historical."""
+    if name in HISTORY_TARGETS:
+        return None
     if name in TARGETS:
         return dict(TARGETS[name])
     p = adhoc_path(name)
@@ -182,44 +182,6 @@ def get_key(target):
     raise RuntimeError(
         "no API key configured for this target "
         "(needs key_env/key_file/key_host+key_path/key_path)")
-
-
-def filler_unit(i):
-    return f"{i:08d} {FILLER}"
-
-
-def calibrate(base, key, model, tgt_name, extra=None):
-    cal = json.load(open(CALIB_PATH)) if os.path.exists(CALIB_PATH) else {}
-    c = cal.get(tgt_name)
-    if c and c.get("model") == model:
-        return c["tpu"], c["overhead"]
-
-    def probe(n):
-        body = {"model": model, "temperature": 0.0, "seed": 42, "max_tokens": 1,
-                "messages": [{"role": "system", "content": "Answer concisely."},
-                             {"role": "user", "content": " ".join(filler_unit(i) for i in range(n)) +
-                              "\nReply with exactly the single token: OK"}]}
-        if extra:
-            body.update(extra)
-        req = urllib.request.Request(base.rstrip("/") + "/chat/completions",
-                                     data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json",
-                                              "Authorization": f"Bearer {key}"})
-        with urllib.request.urlopen(req, timeout=300) as r:
-            return json.loads(r.read())["usage"]["prompt_tokens"]
-
-    p1, p2 = probe(20), probe(200)
-    tpu = max(1.0, (p2 - p1) / 180.0)
-    overhead = p2 - tpu * 200
-    cal[tgt_name] = {"model": model, "tpu": round(tpu, 3), "overhead": round(overhead, 2),
-                     "ts": time.strftime("%F %T")}
-    json.dump(cal, open(CALIB_PATH, "w"), indent=1)
-    return tpu, overhead
-
-
-def pad_to(tokens, tpu, overhead, start):
-    n = max(2, round((tokens - overhead) / tpu))
-    return " ".join(filler_unit(start + i) for i in range(n))
 
 
 class Sampler(threading.Thread):

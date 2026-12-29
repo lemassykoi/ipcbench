@@ -1,5 +1,5 @@
 # ipcbench — real-work agent benchmark
-_seed 42 · temp 0 · runs/task vary by target · 2026-12-29 06:43_
+_seed 42 · temp 0 · runs/task vary by target · 2026-12-29 06:59_
 
 ## Per-task results
 

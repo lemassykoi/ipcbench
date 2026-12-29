@@ -8,7 +8,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from engine import TARGETS, find_target, get_key, call_with_retry, metric_row, NO_THINK
+from engine import find_target, get_key, call_with_retry, metric_row, NO_THINK
 from runner import load_tasks, load_prompt, SYSTEM, apply_target_overrides
 
 ap = argparse.ArgumentParser()

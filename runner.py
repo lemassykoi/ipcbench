@@ -16,8 +16,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from engine import (TARGETS, HISTORY_TARGETS, find_target, get_key, call_with_retry,
-                    metric_row, decode_tps_from_calls, Sampler, NO_THINK,
+from engine import (HISTORY_TARGETS, find_target, get_key, call_with_retry,
+                    metric_row, decode_tps_from_calls, Sampler,
                     _is_retryable_error)
 from mcp_client import ToolBox
 import bench_lock

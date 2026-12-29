@@ -8,15 +8,15 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from engine import HISTORY_TARGETS, LABEL, TARGETS
+from engine import HISTORY, LABEL, TARGETS
 from runner import load_tasks
 
 TASKS = {c["id"]: c for c in load_tasks()}
 
 # Canonical targets in display order: active configured lanes first, then
-# historical baselines. Tests monkeypatch this list (or canonical_targets()).
-TARGET_ORDER = ([t for t in TARGETS if t not in HISTORY_TARGETS]
-                + [t for t in TARGETS if t in HISTORY_TARGETS])
+# historical baselines (only those with a valid GRADES.json are shown).
+# Tests monkeypatch this list (or canonical_targets()).
+TARGET_ORDER = list(TARGETS) + list(HISTORY)
 
 
 def med(vals):

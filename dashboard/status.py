@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "bridges"))
-from engine import (TARGETS, HISTORY_TARGETS, find_target,  # noqa: E402
+from engine import (TARGETS, HISTORY, HISTORY_TARGETS, find_target,  # noqa: E402
                     is_runnable_target)
 
 try:
@@ -41,7 +41,7 @@ MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 RUNNING_HINTS = ("runner.py", "agentrun.py", "agency.py", "reempty.py", "grade.py", "status.py")
 SUITES = {
     "ipcbench": {"dir": ROOT, "results": os.path.join(ROOT, "results"),
-                 "targets": list(TARGETS)},
+                 "targets": list(TARGETS) + list(HISTORY)},
 }
 try:
     legacy = os.path.join(os.path.dirname(ROOT), "lukesdevlab")
@@ -673,7 +673,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "jobs": joblog_tail()}).encode(), "application/json")
         elif u.path == "/api/engines":
             out, seen = [], set()
-            for n in sorted(TARGETS):
+            for n in sorted(set(TARGETS) | set(HISTORY)):
                 item = {"name": n, "kind": "configured",
                         "runnable": is_runnable_target(n)}
                 if n in HISTORY_TARGETS:
