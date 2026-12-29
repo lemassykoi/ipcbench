@@ -51,9 +51,27 @@ def load_tasks(only=None):
         cfg["dir"] = td
         _mt = os.environ.get("BENCH_MAX_TOKENS")
         if _mt:
-            cfg["max_tokens"] = int(_mt)  # opt-in override (e.g. 65536 = real client output budget)
+            # explicit manual override; takes precedence over target spec max_tokens
+            cfg["max_tokens"] = int(_mt)
         out.append(cfg)
     return out
+
+
+def apply_target_overrides(tasks, target):
+    """Apply per-target overrides to loaded task configs (in place).
+
+    Precedence for max_tokens:
+      1. BENCH_MAX_TOKENS env var (explicit manual experiment override)
+      2. target spec ``max_tokens`` (e.g. pgx2-nemochonk-64k -> 65536)
+      3. task.json default (left untouched)
+    """
+    mt_env = os.environ.get("BENCH_MAX_TOKENS")
+    raw = mt_env if mt_env else (target or {}).get("max_tokens")
+    if raw not in (None, ""):
+        override = int(raw)
+        for cfg in tasks:
+            cfg["max_tokens"] = override
+    return tasks
 
 
 def load_prompt(cfg):
@@ -475,6 +493,7 @@ def main():
 def _main_locked(a, t):
     only = set(a.only.split(",")) if a.only else None
     tasks = load_tasks(only)
+    apply_target_overrides(tasks, t)
     t["_name"] = a.target
     key = get_key(t)
     outdir = os.path.join(a.out, a.target)

@@ -50,6 +50,7 @@ except Exception:
 
 
 RUN_TARGET_RE = re.compile(r"^[\w.-]+$")
+SAMPLE_HOST_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 
 def check_run_target(target):
@@ -596,6 +597,15 @@ class Handler(BaseHTTPRequestHandler):
                     assert isinstance(json.loads(str(extra_json)), dict)
                 except Exception:
                     return 400, {"error": "extra_json must be a JSON object"}
+            sample_host = body.get("sample_host")
+            if sample_host is not None:
+                if not isinstance(sample_host, str):
+                    return 400, {"error": "bad sample_host"}
+                sample_host = sample_host.strip()
+                if (not sample_host or sample_host.startswith("-")
+                        or sample_host in (".", "..")
+                        or not SAMPLE_HOST_RE.fullmatch(sample_host)):
+                    return 400, {"error": "bad sample_host"}
             import oneshot as O
             slug = O.make_slug(label)
             cmd = [sys.executable, "oneshot.py", "--label", label, "--endpoint", endpoint,
@@ -603,10 +613,15 @@ class Handler(BaseHTTPRequestHandler):
                    "--tasks", tasks, "--slug", slug, "--key-env", "IPC_ONESHOT_KEY"]
             if extra_json:
                 cmd += ["--extra-json", str(extra_json)]
+            if sample_host:
+                cmd += ["--sample-host", sample_host]
             pid = spawn(cmd, env_extra={"IPC_ONESHOT_KEY": key}, tag=slug)
-            joblog_append({"ts": time.strftime("%F %T"), "kind": "oneshot", "slug": slug,
-                           "label": label, "endpoint": endpoint, "model": model,
-                           "effort": effort, "runs": runs, "tasks": tasks, "pid": pid})
+            rec = {"ts": time.strftime("%F %T"), "kind": "oneshot", "slug": slug,
+                   "label": label, "endpoint": endpoint, "model": model,
+                   "effort": effort, "runs": runs, "tasks": tasks, "pid": pid}
+            if sample_host:
+                rec["sample_host"] = sample_host
+            joblog_append(rec)
             return 202, {"ok": True, "slug": slug, "pid": pid}
         return 404, {"error": "not found"}
 

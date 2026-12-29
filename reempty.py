@@ -9,7 +9,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from engine import TARGETS, find_target, get_key, call_with_retry, metric_row, NO_THINK
-from runner import load_tasks, load_prompt, SYSTEM
+from runner import load_tasks, load_prompt, SYSTEM, apply_target_overrides
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--target", required=True,
@@ -21,7 +21,7 @@ if t is None:
 t["_name"] = a.target
 key = get_key(t)
 outdir = os.path.join(HERE, "results", a.target)
-tasks = {c["id"]: c for c in load_tasks()}
+tasks = {c["id"]: c for c in apply_target_overrides(load_tasks(), t)}
 rows = [json.loads(l) for l in open(os.path.join(outdir, "metrics.jsonl"))]
 last = {}
 for r in rows:
