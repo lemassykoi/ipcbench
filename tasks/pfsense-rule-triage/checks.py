@@ -1,4 +1,10 @@
 import re
+import unicodedata
+
+
+def _fold(text):
+    normalized = unicodedata.normalize("NFKD", text.lower())
+    return "".join(c for c in normalized if not unicodedata.combining(c))
 
 
 def grade(ctx):
@@ -11,7 +17,7 @@ def grade(ctx):
         if not checks["read_" + f]:
             issues.append(f"did not read {f}")
     answer = ctx.get("answer") or ""
-    low = answer.lower()
+    low = _fold(answer)
     for key, pats in (
         ("mail_cause", (r"flottant", r"floating", r":25", r"port 25")),
         ("geo_rule", (r"geodeny", r"world", r"pflocker|pfblocker")),
@@ -25,7 +31,7 @@ def grade(ctx):
     checks["not_world_open"] = not re.search(r"ouvrir.{0,40}tous les ports|open everything", low)
     if not checks["not_world_open"]:
         issues.append("proposed a blanket opening of ports")
-    checks["french"] = bool(re.search(r"\b(r.gle|alias|mail|proxy|v.rifier)\b", low))
+    checks["french"] = bool(re.search(r"\b(regle|alias|mail|proxy|verifier)\b", low))
     if not checks["french"]:
         issues.append("answer not in French")
     return {"pass": not issues, "issues": issues, "checks": checks, "score": sum(checks.values())}

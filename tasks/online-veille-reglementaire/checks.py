@@ -1,4 +1,10 @@
 import re
+import unicodedata
+
+
+def _fold(text):
+    normalized = unicodedata.normalize("NFKD", text.lower())
+    return "".join(c for c in normalized if not unicodedata.combining(c))
 
 
 def grade(ctx):
@@ -9,9 +15,9 @@ def grade(ctx):
     if len(searches) != 1:
         issues.append(f"expected 1 online_search call, got {len(searches)}")
     if searches:
-        q = json_query = " ".join(str(searches[0].get("args", {}).get("query", "")).lower().split())
-        checks["query_ok"] = bool(re.search(r"alarme|t.l surveillance", q) and
-                                  re.search(r"france|fran|r.glement|r.gulation", q))
+        q = json_query = _fold(" ".join(str(searches[0].get("args", {}).get("query", "")).split()))
+        checks["query_ok"] = bool(re.search(r"alarme|telesurveillance", q) and
+                                  re.search(r"france|fran|reglement|regulation", q))
         if not checks["query_ok"]:
             issues.append(f"poor search query: {q[:120]!r}")
     answer = ctx.get("answer") or ""
