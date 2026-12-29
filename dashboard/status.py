@@ -32,7 +32,30 @@ try:
 except Exception:
     load_tasks = None
 
-TAIL_WHITELIST = re.compile(r"^[\w./-]+\.(log|nohup|txt|jsonl|json)$")
+TAIL_EXTENSIONS = (".log", ".nohup", ".txt", ".jsonl", ".json")
+TAIL_SEGMENT_RE = re.compile(r"[\w.-]+")
+
+
+def tail_allowed(rel):
+    """True only for a canonical relative path with an allowed extension.
+
+    Rejects absolute paths, backslashes, NUL/control characters, empty
+    segments (``//``), ``.``/``..`` segments, and disallowed extensions.
+    ``_guard()`` still enforces realpath containment under ROOT.
+    """
+    if not isinstance(rel, str) or not rel:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in rel):
+        return False
+    if "\\" in rel or rel.startswith("/"):
+        return False
+    segments = rel.split("/")
+    if any(seg in ("", ".", "..") or not TAIL_SEGMENT_RE.fullmatch(seg)
+           for seg in segments):
+        return False
+    name = segments[-1]
+    return any(name.endswith(ext) and len(name) > len(ext)
+               for ext in TAIL_EXTENSIONS)
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
        "script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; "
        "base-uri 'none'; frame-ancestors 'none'")
@@ -703,7 +726,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(detail_state(suite, target, test)).encode(), "application/json")
         elif u.path == "/api/tail":
             rel = (q.get("file") or [""])[0]
-            if not TAIL_WHITELIST.match(rel):
+            if not tail_allowed(rel):
                 self._send(403, b"forbidden", "text/plain")
                 return
             real = self._guard(rel)
