@@ -107,7 +107,8 @@ class ReportRetriesTest(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(REPORT, "HERE", tmp), \
              mock.patch.object(REPORT, "TASKS", tasks), \
-             mock.patch.object(REPORT, "LABEL", labels):
+             mock.patch.object(REPORT, "LABEL", labels), \
+             mock.patch.object(REPORT, "TARGET_ORDER", list(labels)):
             with contextlib.redirect_stdout(buf):
                 REPORT.main()
         with open(os.path.join(tmp, "REPORT.md")) as f:
