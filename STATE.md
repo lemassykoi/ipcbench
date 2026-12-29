@@ -38,7 +38,7 @@ via clone-from-VM on NiPoGi.
 | F14 | P1 | Exception path discards partial trace/rounds | done | 06f05df | TaskRunError carries partial trace/rec from run_single/scenario/agent after cleanup; main persists partial trace, metrics error row, partial transcript and continues; tests/test_partial_trace.py 5 tests; 157 total OK |
 | F15 | P1 | `grade.py` last-row-wins; stale `_rN` from previous runs pollute verdicts | done | f2f5be8 | runner.clean_task_artifacts(outdir, selected ids) before run: atomic metrics compact, remove stale traces/transcripts/workspaces for selected tasks only, symlink-safe; tests/test_stale_runs.py 5 tests; 162 total OK; active canonical clean, historical dup rows left untouched |
 | F16 | P1 | Dashboard XSS/token: localStorage bearer + /media HTML without CSP | done | 787eb3e | /media allowlist images only (nosniff), CSP+security headers on responses, localStorage benchtok removed, esc() audit+jsStr; tests/test_dashboard_security.py 8 tests; 170 total OK; dashboard restart pending manual |
-| F17 | P1 | `decode_tps` mislabeled: scenario/agent uses end-to-end wall incl. tool time | todo | — | |
+| F17 | P1 | `decode_tps` mislabeled: scenario/agent uses end-to-end wall incl. tool time | done | 864eaf4 | engine.decode_tps_from_calls; runner.apply_throughput sets pure decode_tps + output_tps; grade runs carry output_tps; report/dashboard prefer output_tps fallback legacy decode_tps; labels updated; tests/test_decode_vs_output_tps.py 10 tests; 180 total OK |
 | F18 | P1 | No grader test suite | todo | — | |
 | F19 | P2 | Dead historical targets in TARGETS, dead code (calibrate/pad_to/FILLER/OUTPUT_TOKENS), cleanup | todo | — | |
 | F20 | P2 | `engine.call()` SSE-only (non-stream JSON silently empty); nonstandard params | todo | — | |
