@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sys
 import threading
 import time
@@ -280,6 +281,10 @@ def open_toolbox(kinds, ws, images, tname):
     raise last
 
 
+def _sigterm_exit(signum, frame):
+    raise SystemExit(143)
+
+
 def run_agent(t, key, cfg, prompt, outdir, name, extra):
     t0 = time.time()
     ws = prepare_ws(outdir, cfg, name)
@@ -310,6 +315,16 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
             json.dump(d, open(live, "w"))
         except OSError:
             pass
+
+    prev_sigterm = None
+    sigterm_installed = False
+    if threading.current_thread() is threading.main_thread():
+        try:
+            prev_sigterm = signal.getsignal(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, _sigterm_exit)
+            sigterm_installed = True
+        except (ValueError, OSError):
+            sigterm_installed = False
 
     try:
         live_write("start")
@@ -378,19 +393,32 @@ def run_agent(t, key, cfg, prompt, outdir, name, extra):
                            "tools": [], "results": [], "final_nudge": True, "dt_s": m2.get("total")})
             print(f"[{t.get('_name')}/{cfg['id']}] final-text nudge -> {len(answer)} chars", flush=True)
     finally:
-        ctx = make_ctx(outdir, cfg, answer, rounds, calls, ws)
         try:
-            final_grade = checks.grade(ctx)
-        except Exception as e:
-            final_grade = {"pass": None, "issues": [f"grader error: {e}"], "checks": {}}
-        try:
-            os.remove(live)
-        except OSError:
-            pass
-        toolbox.close()
-        if httpd:
-            httpd.shutdown()
-            httpd.server_close()
+            ctx = make_ctx(outdir, cfg, answer, rounds, calls, ws)
+            try:
+                final_grade = checks.grade(ctx)
+            except Exception as e:
+                final_grade = {"pass": None, "issues": [f"grader error: {e}"], "checks": {}}
+        finally:
+            try:
+                os.remove(live)
+            except OSError:
+                pass
+            try:
+                toolbox.close()
+            except Exception:
+                pass
+            if httpd:
+                try:
+                    httpd.shutdown()
+                    httpd.server_close()
+                except Exception:
+                    pass
+            if sigterm_installed:
+                try:
+                    signal.signal(signal.SIGTERM, prev_sigterm)
+                except (ValueError, OSError):
+                    pass
     rec = metric_row(name, cfg["mode"], final_result or {"content": answer})
     rec["prompt_tokens"] = sum(u.get("prompt_tokens", 0) for u in usage) or rec["prompt_tokens"]
     rec["completion_tokens"] = sum(u.get("completion_tokens", 0) for u in usage) or rec["completion_tokens"]

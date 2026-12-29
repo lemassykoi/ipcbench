@@ -63,6 +63,91 @@ def _json_safe(p):
         return None
 
 
+def _proc_cmdline(pid):
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+            return f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _live_pid(live):
+    if not isinstance(live, dict):
+        return None
+    pid = live.get("pid")
+    if isinstance(pid, bool):
+        return None
+    if isinstance(pid, str) and pid.strip().isdigit():
+        pid = int(pid.strip())
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    return pid
+
+
+def _live_is_active(live, target=None):
+    """True only when a _live.json record points at a live bench runner.
+
+    Rejects dead pids, reused pids (cmdline not a runner), and target
+    mismatches so aborted/errored runs don't linger as phantom live tasks."""
+    pid = _live_pid(live)
+    if pid is None:
+        return False
+    cmd = _proc_cmdline(pid)
+    if not cmd or "runner.py" not in cmd:
+        return False
+    rec_target = live.get("target")
+    if target is not None and rec_target is not None and str(rec_target) != str(target):
+        return False
+    want = str(target) if target is not None else (
+        str(rec_target) if rec_target is not None else None)
+    m = re.search(r"--target(?:=|\s+)([^\s'\"]+)", cmd)
+    if m and want is not None and m.group(1) != want:
+        return False
+    return True
+
+
+def cleanup_stale_live(root=None, killed_pids=None):
+    """Remove stale _live.json files under <results>/<target>/workspaces/<ws>/.
+
+    A record is stale when its pid is dead, is not a bench runner, belongs to
+    another target, or was explicitly killed. Returns files removed; active
+    unrelated runs are kept."""
+    base = root if root is not None else os.path.join(ROOT, "results")
+    killed = set()
+    for p in killed_pids or ():
+        try:
+            if not isinstance(p, bool):
+                killed.add(int(p))
+        except (TypeError, ValueError):
+            pass
+    scans = [(base, os.path.join(base, "*", "workspaces", "*", "_live.json"))]
+    nested = os.path.join(base, "results")
+    if os.path.isdir(nested):
+        scans.append((nested, os.path.join(nested, "*", "workspaces", "*", "_live.json")))
+    cleaned = 0
+    seen = set()
+    for base2, pattern in scans:
+        for p in glob.glob(pattern):
+            rp = os.path.realpath(p)
+            if rp in seen:
+                continue
+            seen.add(rp)
+            rel = os.path.relpath(p, base2)
+            parts = rel.split(os.sep)
+            path_target = parts[0] if len(parts) == 4 else None
+            live = _json_safe(p)
+            pid = _live_pid(live)
+            stale = (not _live_is_active(live, target=path_target)
+                     or (pid is not None and pid in killed))
+            if stale:
+                try:
+                    os.remove(p)
+                    cleaned += 1
+                except OSError:
+                    pass
+    return cleaned
+
+
 def _tail(path, n=40):
     try:
         with open(path, errors="replace") as f:
@@ -151,7 +236,7 @@ def target_state(suite, target):
         for w in sorted(os.listdir(wsroot)) if os.path.isdir(wsroot) else []:
             p = os.path.join(wsroot, w, "_live.json")
             live = _json_safe(p)
-            if live:
+            if isinstance(live, dict) and _live_is_active(live, target=target):
                 live["name"] = w
                 st["live"].append(live)
         st["stage_done"] = {"runner": all_done, "reempty": any(
@@ -402,9 +487,11 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch_post(self, path, body):
         if path == "/api/abort":
             killed = []
+            killed_pids = set()
             for pf in glob.glob(os.path.join(ROOT, "results", ".running", "*.pid")):
                 try:
                     pid = int(open(pf).read().strip())
+                    killed_pids.add(pid)
                     os.killpg(os.getpgid(pid), signal.SIGTERM)
                     killed.append(os.path.basename(pf)[:-4])
                 except Exception:
@@ -415,12 +502,14 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             for x in runner_busy():
                 try:
+                    killed_pids.add(int(x["pid"]))
                     os.killpg(os.getpgid(x["pid"]), signal.SIGTERM)
                     killed.append(str(x["pid"]))
                 except Exception:
                     pass
+            cleaned = cleanup_stale_live(killed_pids=killed_pids)
             joblog_append({"ts": time.strftime("%F %T"), "kind": "abort", "killed": killed})
-            return 200, {"ok": True, "killed": killed}
+            return 200, {"ok": True, "killed": killed, "cleaned": cleaned}
 
         busy = runner_busy()
         if busy:
