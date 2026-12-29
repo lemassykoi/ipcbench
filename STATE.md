@@ -42,7 +42,7 @@ via clone-from-VM on NiPoGi.
 | F18 | P1 | No grader test suite | done | 6eea685 | tests/test_graders_core.py (long-context + tool-discipline), test_grader_contract.py all 8 tasks, extra mutants, hermetic complete-marker test, scripts/run_tests.sh; 206 tests OK twice, no results writes/network/leftover procs |
 | F19 | P2 | Dead historical targets in TARGETS, dead code, cleanup | done | 24c9185 | TARGETS=7 active; HISTORY dict=10 retired (+HISTORY_TARGETS set), find_target returns None for history, dead calibrate/pad_to/FILLER/CALIB_PATH/OUTPUT_TOKENS removed, runner unused NO_THINK gone; Myron not added (docs 12-29 show Basalt v0.12 restored, Myron stopped; active lane labels stale noted as follow-up); tests/test_targets_cleanup.py; 217 tests OK |
 | F20 | P2 | `engine.call()` SSE-only (non-stream JSON silently empty); nonstandard params | done | ada0f09 | non-stream JSON normalized (content/reasoning/tool_calls/usage/finish, ttft None) + clear RuntimeError on invalid body; default body drops top_k/min_p/repetition_penalty (extra can re-add), 400 fallback drops stream_options/seed if unsupported; tests/test_engine_call_compat.py 11 tests; 228 total OK |
-| F21 | P2 | `oneshot.py --slug` accepts `..` | todo | — | |
+| F21 | P2 | `oneshot.py --slug` accepts `..` | done | c494d37 | validate_slug (alnum start, ^[A-Za-z0-9][A-Za-z0-9._-]*$, <=128, no ..) + _safe_result_paths containment for .adhoc spec & results dir; tests/test_oneshot_slug.py 12 tests; 240 total OK |
 | F22 | P2 | Docs drift: README missing swap script/Hy4 comparison, prompt typos | todo | — | |
 | F23 | P2 | Sampler/dump_res concurrent list race (minor) | todo | — | |
 | F24 | P2 | `/api/tail` whitelist allows `..` within ROOT (guard blocks escape) | todo | — | |
