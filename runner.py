@@ -91,8 +91,27 @@ def chat(t, key, msgs, max_tokens, tools=None, extra=None):
         raise
 
 
+WORKSPACE_NAME_RE = re.compile(r"^[\w.-]+$")
+
+
 def prepare_ws(outdir, cfg, name):
-    ws = os.path.join(outdir, "workspaces", name)
+    if (not isinstance(name, str) or not WORKSPACE_NAME_RE.fullmatch(name)
+            or name in (".", "..")):
+        raise ValueError(f"invalid workspace name: {name!r}")
+    ws_root = os.path.join(outdir, "workspaces")
+    ws_root_real = os.path.realpath(ws_root)
+    ws = os.path.join(ws_root, name)
+    ws_real = os.path.realpath(ws)
+    if (os.path.commonpath([ws_root_real, ws_real]) != ws_root_real
+            or ws_real == ws_root_real):
+        raise ValueError(f"workspace path escapes workspaces root: {ws!r}")
+    if os.path.islink(ws):
+        raise ValueError(f"refusing symlinked workspace: {ws!r}")
+    if os.path.exists(ws):
+        if os.path.isdir(ws):
+            shutil.rmtree(ws)
+        else:
+            os.remove(ws)
     os.makedirs(ws, exist_ok=True)
     for src, dst in cfg.get("fixtures", []):
         s = os.path.join(HERE, src)
